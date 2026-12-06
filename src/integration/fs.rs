@@ -1330,6 +1330,9 @@ pub fn find_large_files(
 pub fn force_remove_dir_all(path: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
+    // A symlink root would make chflags/chmod/remove act on the link target.
+    refuse_if_symlink(path)?;
+
     if !path.exists() {
         return Ok(());
     }
@@ -1371,6 +1374,10 @@ pub fn force_remove_dir_all(path: &Path) -> anyhow::Result<()> {
     let mut chmod_failures: Vec<(std::path::PathBuf, std::io::Error)> = Vec::new();
     for result in builder.build() {
         let Ok(entry) = result else { continue };
+        // set_permissions dereferences symlinks (chmod outside the tree): skip them.
+        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false) {
+            continue;
+        }
         let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
         let mode = if is_dir { 0o700u32 } else { 0o600u32 };
         if let Err(err) =

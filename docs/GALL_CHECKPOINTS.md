@@ -81,6 +81,13 @@ Each checkpoint is defined by five gates:
 *   **Receipt:** Every run's plan/receipt file paths plus a one-line summary appended to `~/Library/Logs/oclnr/autoclean.log`, so an unattended run is still fully auditable after the fact.
 *   **Promotion Rule:** Unattended execution is admitted only once plan-bound deletion (G3), snapshot awareness (G5), and receipted verification (G3/G9) already hold — it adds no new deletion mechanism, only a scheduler and safety caps around the existing one.
 
+### G11 — Content-Recognised Temp-Root Build Reclaim
+*   **Capability:** `oclnr plan build` (and therefore `autoclean run`, which runs `plan build` unscoped) scans recognised temp directories (`/private/tmp`, `/private/var/tmp`, `$TMPDIR`, `~/tmp`, `~/.tmp`; replaceable via `OCLNR_TMP_ROOTS`) and nominates cargo target directories recognised by content (`CACHEDIR.TAG` cargo signature plus `.rustc_info.json` or `debug/`/`release/`) rather than name, when idle and unused. Scanned by default when `--root` is omitted (`--no-tmp-dirs` opts out); explicit `--root` stays scoped unless `--include-tmp-dirs` is passed.
+*   **Evidence:** 47.3 GiB of idle custom `CARGO_TARGET_DIR` directories in `/private/tmp` were invisible to name-based project-tree scans.
+*   **Constraint:** Candidate must be a real, current-uid-owned directory at depth 1–2 under a recognised temp root (never a symlink, never `com.apple.*` or dot-prefixed), idle for at least `--tmp-min-idle-hours` (default 4) by newest file mtime, with no live process using it (`lsof` cwd, `ps` command line, or `.cargo-lock` flock; unknown liveness fails closed). Stays plan-bound (`DeletionPlanAdjudicator::admit` requires safe absolute paths and the temp root recorded in `plan.roots`), subject to autoclean's `--max-reclaim-gb` cap, and re-checked for liveness and post-plan writes at `delete execute` (refused otherwise).
+*   **Receipt:** Sealed `DeletionReceipt` (recording per-item `Refused` status if execute-time liveness or post-plan write checks fail) and OCEL v2 evidence reusing `scan_root` and `artifact_candidate_proposed`.
+*   **Promotion Rule:** Admitted once plan-bound deletion (G3), domain doctests with positive and refusal cases, admission path/root guards, and isolated end-to-end tests (`OCLNR_TMP_ROOTS` pointing only at a tempdir) pass.
+
 ---
 
 ## The Principle of Receipted Execution
@@ -122,6 +129,7 @@ This sequence proves the core architectural law of the project:
 | G8 Privacy / Redaction Gate | ✅ Complete | `--redact` wired through audit/plan/snapshot writers via `write_output_file`; `doctor privacy` passes with 0 violations (scan honors `.gitignore`, skips `vendor/`) |
 | G9 Doctor / Self-Verification | ✅ Promotion rule met | `doctor architecture`, `privacy` and `ocel` pass; `doctor ocel` is step 8 of `scripts/sanity.sh`. `doctor diagnose/plan-fix/apply-fix` remain UNSUPPORTED (not built) |
 | G10 Unattended Autoclean | ✅ Complete | `plan approve` (CLI), `autoclean run`, `daemon install-autoclean` (`com.oclnr.autoclean`), safety cap + reversibility gate + log receipt |
+| G11 Content-Recognised Temp-Root Build Reclaim | ✅ Complete | `plan build` temp-root scan (`--no-tmp-dirs`, `--include-tmp-dirs`, `--tmp-min-idle-hours`), `tmp_roots` domain/integration, delete-time liveness & mtime re-check |
 
 ## Roadmap to G9
 For the current execution plan and status of remaining checkpoints, see the [Gall Checkpoint Roadmap](GALL_ROADMAP.md).

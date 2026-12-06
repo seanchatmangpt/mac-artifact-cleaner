@@ -8,6 +8,7 @@ use crate::domain::{
     artifact::Candidate,
     crypto::{hash_bytes, hmac_sha256_hex, verify_hmac_sha256},
     dcm::Reversibility,
+    tmp_roots::TMP_BUILD_REASON,
     tool_roots::ToolRootReport,
 };
 
@@ -375,6 +376,13 @@ impl DeletionPlan {
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
 ///     },
+///     PlanItem {
+///         path: PathBuf::from("/private/tmp/pl-b12"),
+///         kind: PlanItemKind::Dir,
+///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
+///         bytes: 0,
+///         reversibility: Reversibility::Reversible,
+///     },
 /// ];
 /// let tool_roots = vec![
 ///     ToolRootReport {
@@ -409,12 +417,15 @@ impl DeletionPlan {
 /// assert_eq!(candidates.len(), 2);
 /// assert_eq!(candidates[0].path, PathBuf::from("/Users/user/.npm"));
 /// assert_eq!(candidates[1].path, PathBuf::from("/Users/user/dev/project/target"));
+/// // Refusal: temp-root build items are never exclusion candidates —
+/// // macOS already excludes temp dirs from Time Machine backups.
+/// assert!(!candidates.iter().any(|c| c.path == PathBuf::from("/private/tmp/pl-b12")));
 /// ```
 pub fn extract_exclusion_candidates(plan: &DeletionPlan) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = plan
         .items
         .iter()
-        .filter(|item| matches!(item.kind, PlanItemKind::Dir))
+        .filter(|item| matches!(item.kind, PlanItemKind::Dir) && item.reason != TMP_BUILD_REASON)
         .map(|item| Candidate { path: item.path.clone(), reason: item.reason.clone() })
         .collect();
 

@@ -25,4 +25,5 @@ pub mod receipt;
 pub mod redaction;
 pub mod sj_projection;
 pub mod time;
+pub mod tmp_roots;
 pub mod tool_roots;

@@ -16,6 +16,7 @@ use crate::domain::{
         is_extended_cargo_target_name, is_lane_build_root_name, is_rust_fanout_target_name,
     },
     plan::PlanItem,
+    tmp_roots::is_tmp_build_item,
 };
 
 /// Which reclaim strategies a pressure monitor may use, parsed from
@@ -408,7 +409,59 @@ pub fn is_fanout_lease_item(item: &PlanItem) -> bool {
 /// assert!(retain_regenerable_build_dirs(vec![]).0.is_empty());
 /// ```
 pub fn retain_regenerable_build_dirs(items: Vec<PlanItem>) -> (Vec<PlanItem>, Vec<PlanItem>) {
-    items.into_iter().partition(|i| is_regenerable_build_dir(&i.path, &i.reason))
+    retain_regenerable_build_dirs_with_tmp(items, &[])
+}
+
+/// Splits items into `(kept, dropped)` where an item is kept when it is a
+/// regenerable build dir ([`is_regenerable_build_dir`]) OR a temp-root
+/// cargo build item whose root is one of `temp_roots`
+/// ([`is_tmp_build_item`]). Same kept/dropped split as
+/// [`retain_regenerable_build_dirs`], widened for the temp-root scanner's
+/// candidates; the plain function is this one with `&[]`, and
+/// `reclaim_rust_targets` never restores tmp items on its own.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::dcm::Reversibility;
+/// use osx_clnr::domain::plan::{PlanItem, PlanItemKind};
+/// use osx_clnr::domain::pressure::{is_rust_target_item, retain_regenerable_build_dirs_with_tmp};
+/// use osx_clnr::domain::tmp_roots::TMP_BUILD_REASON;
+/// use std::path::PathBuf;
+///
+/// let item = |p: &str, r: &str| PlanItem {
+///     path: PathBuf::from(p),
+///     kind: PlanItemKind::Dir,
+///     reason: r.into(),
+///     bytes: 1,
+///     reversibility: Reversibility::Reversible,
+/// };
+/// let tmp_item = item("/private/tmp/pl-b12", TMP_BUILD_REASON);
+///
+/// // Positive: a tmp build item is kept when its root is recognised — and
+/// // it is NOT a rust target item, so the keep comes solely from the tmp rule.
+/// let (kept, dropped) = retain_regenerable_build_dirs_with_tmp(
+///     vec![tmp_item.clone()],
+///     &[PathBuf::from("/private/tmp")],
+/// );
+/// assert_eq!(kept.len(), 1);
+/// assert!(dropped.is_empty());
+/// assert!(!is_rust_target_item(&tmp_item));
+///
+/// // Refusal: no recognised roots -> the tmp item is dropped, exactly as
+/// // plain retain_regenerable_build_dirs sees it.
+/// let (kept, dropped) = retain_regenerable_build_dirs_with_tmp(vec![tmp_item], &[]);
+/// assert!(kept.is_empty());
+/// assert_eq!(dropped.len(), 1);
+/// ```
+pub fn retain_regenerable_build_dirs_with_tmp(
+    items: Vec<PlanItem>,
+    temp_roots: &[PathBuf],
+) -> (Vec<PlanItem>, Vec<PlanItem>) {
+    items.into_iter().partition(|i| {
+        is_regenerable_build_dir(&i.path, &i.reason)
+            || is_tmp_build_item(&i.path, &i.reason, temp_roots)
+    })
 }
 
 /// True when the plan item is a detector-confirmed Rust build directory

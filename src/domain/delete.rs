@@ -6,6 +6,7 @@ use crate::domain::{
     artifact::is_macos_os_dir,
     plan::{DeletionPlan, PlanItem, PlanItemKind},
     receipt::DeletionStatus,
+    tmp_roots::{has_safe_plan_path, tmp_root_of, TMP_BUILD_REASON},
 };
 
 /// Validates whether a single plan item path is present in the plan and passes safety checks.
@@ -111,6 +112,57 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 /// let mut bad_version_plan = plan.clone();
 /// bad_version_plan.version = 2;
 /// assert!(DeletionPlanAdjudicator::admit(Evidence::<_, Raw, PlanSafetyWitness>::raw(bad_version_plan)).is_err());
+///
+/// // Refusal case 3: a `..` traversal is an unsafe plan path, even inside
+/// // an absolute one.
+/// let traversal_plan = DeletionPlan::new(
+///     vec![PathBuf::from("/Users/user")],
+///     false,
+///     true,
+///     vec![PlanItem {
+///         path: PathBuf::from("/private/tmp/../Users/user/x"),
+///         kind: PlanItemKind::Dir,
+///         reason: "rust target".to_string(),
+///         bytes: 0,
+///         reversibility: Reversibility::Unknown,
+///     }],
+///     vec![],
+/// );
+/// assert!(DeletionPlanAdjudicator::admit(Evidence::<_, Raw, PlanSafetyWitness>::raw(traversal_plan)).is_err());
+///
+/// // Refusal case 4: a temp-root build item whose temp root is not in
+/// // `plan.roots` — the plan must record where the item lives.
+/// let unrecorded_tmp_plan = DeletionPlan::new(
+///     vec![PathBuf::from("/Users/user")],
+///     false,
+///     true,
+///     vec![PlanItem {
+///         path: PathBuf::from("/private/tmp/pl-b12"),
+///         kind: PlanItemKind::Dir,
+///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
+///         bytes: 0,
+///         reversibility: Reversibility::Reversible,
+///     }],
+///     vec![],
+/// );
+/// assert!(DeletionPlanAdjudicator::admit(Evidence::<_, Raw, PlanSafetyWitness>::raw(unrecorded_tmp_plan)).is_err());
+///
+/// // Positive: the same temp-root item is admitted when `/private/tmp` is
+/// // one of the plan's recorded roots.
+/// let tmp_plan = DeletionPlan::new(
+///     vec![PathBuf::from("/Users/user"), PathBuf::from("/private/tmp")],
+///     false,
+///     true,
+///     vec![PlanItem {
+///         path: PathBuf::from("/private/tmp/pl-b12"),
+///         kind: PlanItemKind::Dir,
+///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
+///         bytes: 0,
+///         reversibility: Reversibility::Reversible,
+///     }],
+///     vec![],
+/// );
+/// assert!(DeletionPlanAdjudicator::admit(Evidence::<_, Raw, PlanSafetyWitness>::raw(tmp_plan)).is_ok());
 /// ```
 use wasm4pm_compat::admission::{Admission, Admit, Refusal};
 use wasm4pm_compat::{evidence::Evidence, state::Raw};
@@ -143,6 +195,18 @@ impl Admit for DeletionPlanAdjudicator {
                     "Safety violation: system path in deletion plan: {}",
                     item.path.display()
                 ));
+            }
+            if matches!(item.kind, PlanItemKind::File | PlanItemKind::Dir) {
+                if !has_safe_plan_path(&item.path) {
+                    errors.push(format!("Unsafe path in deletion plan: {}", item.path.display()));
+                }
+                if item.reason == TMP_BUILD_REASON && tmp_root_of(&item.path, &plan.roots).is_none()
+                {
+                    errors.push(format!(
+                        "Temp-root build item outside the plan's recorded roots: {}",
+                        item.path.display()
+                    ));
+                }
             }
         }
 

@@ -18,7 +18,10 @@ pub fn handle() -> anyhow::Result<()> {
 
     println!("\n{}", "[1/4] Scanning disk & building deletion plan...".blue());
     plan::handle(plan::PlanAction::Build {
-        root: vec![], // defaults to home dir + /tmp
+        root: vec![], // home + recognised temp dirs
+        no_tmp_dirs: false,
+        include_tmp_dirs: false,
+        tmp_min_idle_hours: 4,
         deps: true,
         aggressive: false,
         ignore_recent_hours: 168,

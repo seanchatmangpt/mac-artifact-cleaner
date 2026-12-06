@@ -61,13 +61,13 @@ src/
 | `doctor` | Self-verification and diagnostics |
 | `dcm` | Destructive Cleanup Model — `Reversibility` classification (`Reversible`/`Compensatable`/`Unknown`/`Irreversible`) threaded through `PlanItem`/`DeletionResult`/receipts |
 | `docker_receipt` | Plain JSON receipt for `docker prune` (not affidavit-sealed) |
-| `policy`, `time`, `redaction`, `crypto`, `github`, `ocl` | Supporting domains |
+| `policy`, `time`, `redaction`, `crypto`, `github`, `ocl`, `tmp_roots` | Supporting domains |
 
 ### Integration modules
 
 `fs`, `tmutil`, `doctor`, `github`, `docker`, `monitor`, `progress`, `backup`, `brew`,
 `config` (approval secret sourcing), `git_health`, `notify`, `ocl_store`, `scan_cache`,
-`toolchain`, `xcode`
+`tmp_roots`, `toolchain`, `xcode`
 
 ### MCP server (`src/mcp/`)
 
@@ -189,5 +189,5 @@ oclnr receipt verify     →  deletion-receipt.jsonocel
 
 ## Gall Checkpoints
 
-G0–G10 complete as of v26.9.21 (G9 promotion rule met; `doctor plan-fix`/`apply-fix` UNSUPPORTED).  
+G0–G11 complete as of v26.12.2 (G9 promotion rule met; `doctor plan-fix`/`apply-fix` UNSUPPORTED).  
 See `docs/GALL_CHECKPOINTS.md`. Do not add capabilities without corresponding receipts.

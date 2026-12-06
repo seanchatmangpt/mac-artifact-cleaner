@@ -352,6 +352,22 @@ pub fn handle(action: AuditAction) -> anyhow::Result<()> {
                     continue;
                 }
 
+                // Allowlist: only a strict descendant of $HOME (canonical), never a symlink.
+                let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Home dir not found"))?;
+                let allowed = std::fs::canonicalize(&path)
+                    .ok()
+                    .zip(std::fs::canonicalize(&home).ok())
+                    .map(|(c, h)| c != h && c.starts_with(&h))
+                    .unwrap_or(false);
+                if !allowed {
+                    errors.push(format!("{}: refused (outside $HOME allowlist)", path.display()));
+                    continue;
+                }
+                if let Err(e) = crate::integration::fs::refuse_if_symlink(&path) {
+                    errors.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+
                 // Measure size before deletion for the report.
                 let before: u64 = {
                     let mut builder = ignore::WalkBuilder::new(&path);

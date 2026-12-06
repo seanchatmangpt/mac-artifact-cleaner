@@ -393,6 +393,81 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                     }
                                 }
                                 PlanItemKind::Dir => {
+                                    if item.reason == crate::domain::tmp_roots::TMP_BUILD_REASON {
+                                        let refusal = match crate::integration::tmp_roots::probe_live_footprint() {
+                                            Err(e) => Some(format!(
+                                                "REFUSED: could not establish process liveness before deleting temp build dir ({e})"
+                                            )),
+                                            Ok(live) => {
+                                                if crate::integration::tmp_roots::dir_is_busy(&item.path, &live)
+                                                    || crate::integration::tmp_roots::cargo_lock_held(&item.path)
+                                                {
+                                                    Some(
+                                                        "REFUSED: temp build dir is in use by a live process or cargo lock"
+                                                            .to_string(),
+                                                    )
+                                                } else {
+                                                    // `Some(m)` is the newest mtime under the dir
+                                                    // (the walk stops early once it passes the
+                                                    // cutoff); `None` means the walk failed.
+                                                    match crate::integration::tmp_roots::newest_mtime_recursive(
+                                                        &item.path,
+                                                        Some(plan.created_unix as i64),
+                                                    ) {
+                                                        None => Some(
+                                                            "REFUSED: could not establish the newest mtime of temp build dir"
+                                                                .to_string(),
+                                                        ),
+                                                        Some(m) if m > plan.created_unix as i64 => Some(format!(
+                                                            "REFUSED: temp build dir was modified after the deletion plan was built (mtime {m})"
+                                                        )),
+                                                        Some(_) => None,
+                                                    }
+                                                }
+                                            }
+                                        };
+                                        if let Some(reason) = refusal {
+                                            DeletionResult {
+                                                path: item.path.clone(),
+                                                status: DeletionStatus::Refused,
+                                                error: Some(reason),
+                                                blake3_hash: None,
+                                                bytes_freed: 0,
+                                                reversibility: item.reversibility,
+                                            }
+                                        } else {
+                                            let dir_result = delete_dir_all_with_progress(
+                                                &item.path,
+                                                |freed| {
+                                                    item_bytes_reported
+                                                        .set(item_bytes_reported.get() + freed);
+                                                    pb.inc(freed);
+                                                },
+                                            );
+                                            match dir_result {
+                                                Ok(()) => DeletionResult {
+                                                    path: item.path.clone(),
+                                                    status: DeletionStatus::Deleted,
+                                                    error: None,
+                                                    blake3_hash: None,
+                                                    bytes_freed: item_bytes_reported.get(),
+                                                    reversibility: item.reversibility,
+                                                },
+                                                Err(e) => DeletionResult {
+                                                    path: item.path.clone(),
+                                                    status: DeletionStatus::Failed,
+                                                    error: Some(format!(
+                                                        "{} (partial deletion: {} reclaimed before failure)",
+                                                        e,
+                                                        human_bytes(item_bytes_reported.get())
+                                                    )),
+                                                    blake3_hash: None,
+                                                    bytes_freed: item_bytes_reported.get(),
+                                                    reversibility: item.reversibility,
+                                                },
+                                            }
+                                        }
+                                    } else {
                                     // Report incremental progress (bytes
                                     // removed so far) as the directory is
                                     // walked instead of the bar sitting
@@ -453,6 +528,7 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                             reversibility: item.reversibility,
                                             }
                                         }
+                                    }
                                     }
                                 }
                                 // Unreachable: `classify_nonmutating_outcome` above always

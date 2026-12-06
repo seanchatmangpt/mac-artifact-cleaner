@@ -25,9 +25,25 @@ use crate::{
 pub enum PlanAction {
     /// Build a new dry-run deletion plan
     Build {
-        /// Roots to scan (defaults to home directory)
+        /// Roots to scan (defaults to the home directory plus recognised temp directories)
         #[arg(long)]
         root: Vec<PathBuf>,
+        /// Do not scan recognised temp directories (/private/tmp, /private/var/tmp, $TMPDIR,
+        /// ~/tmp, ~/.tmp). They are scanned when --root is omitted.
+        #[arg(long)]
+        no_tmp_dirs: bool,
+        /// Also scan recognised temp directories when --root is given (off by default:
+        /// a scoped build stays scoped)
+        #[arg(long)]
+        include_tmp_dirs: bool,
+        /// A build dir under a temp directory is nominated only when its newest file is at
+        /// least this many hours old and no live process is using it (default: 4; minimum 1)
+        #[arg(
+            long,
+            default_value_t = crate::domain::tmp_roots::DEFAULT_TMP_MIN_IDLE_HOURS,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        tmp_min_idle_hours: u64,
         /// Include dependencies (e.g. node_modules)
         #[arg(long)]
         deps: bool,
@@ -92,6 +108,9 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
     match action {
         PlanAction::Build {
             root,
+            no_tmp_dirs,
+            include_tmp_dirs,
+            tmp_min_idle_hours,
             deps,
             aggressive,
             ignore_recent_hours,
@@ -100,7 +119,21 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             verbose,
             redact,
         } => {
-            let roots = if root.is_empty() { crate::nouns::default_scan_roots()? } else { root };
+            let include_tmp =
+                if root.is_empty() { !no_tmp_dirs } else { include_tmp_dirs && !no_tmp_dirs };
+            let temp_roots = if include_tmp {
+                crate::integration::tmp_roots::resolve_temp_roots()?
+            } else {
+                vec![]
+            };
+            let mut roots =
+                if root.is_empty() { crate::nouns::default_scan_roots()? } else { root };
+            if include_tmp {
+                roots.retain(|r| {
+                    let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+                    !temp_roots.contains(&canon)
+                });
+            }
 
             let args = ArgsSnapshot {
                 deps,
@@ -151,6 +184,22 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
                 )?;
             }
 
+            let mut tmp_nominated = 0usize;
+            if include_tmp && !temp_roots.is_empty() {
+                let now_unix = chrono::Utc::now().timestamp();
+                let tmp_candidates = crate::integration::tmp_roots::scan_tmp_build_roots(
+                    &temp_roots,
+                    tmp_min_idle_hours.saturating_mul(3600),
+                    now_unix,
+                )?;
+                for c in tmp_candidates {
+                    if !candidates.contains_key(&c.path) {
+                        candidates.insert(c.path.clone(), c);
+                        tmp_nominated += 1;
+                    }
+                }
+            }
+
             reporter.finish("✅ Scan complete!");
 
             let files = stats.files_seen.load(Ordering::Relaxed);
@@ -170,6 +219,11 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             println!("  Skipped paths:       {} (OS/caches/barriers)", skipped);
             println!("  Errors encountered:  {}", errors);
             println!("==================================================");
+            println!(
+                "Temp roots scanned: {} (idle build dirs nominated: {})",
+                temp_roots.len(),
+                tmp_nominated
+            );
 
             let phase_start = std::time::Instant::now();
             let mut candidate_vec: Vec<Candidate> =
@@ -299,7 +353,13 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
 
             let plan_total: u64 = items.iter().map(|i| i.bytes).sum();
 
-            let plan = DeletionPlan::new(roots, deps, aggressive, items, vec![]);
+            let mut plan_roots = roots;
+            for tr in temp_roots {
+                if !plan_roots.contains(&tr) {
+                    plan_roots.push(tr);
+                }
+            }
+            let plan = DeletionPlan::new(plan_roots, deps, aggressive, items, vec![]);
             let serialized = serde_json::to_string_pretty(&plan)?;
             let (plan_write, ledger) =
                 write_output_file(&output, &serialized, redact, "deletion plan")?;

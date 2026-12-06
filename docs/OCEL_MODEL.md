@@ -89,6 +89,8 @@ To maintain auditing integrity, events must establish relationships with their c
     *   The `disk_audit` (qualifier: `audit-run`)
     *   The `tool_root` (qualifier: `review-target`)
 
+Temp-root cargo build candidates (G11) introduce no new OCEL object or event types: each canonicalised temp root is recorded as a `scan_root` (in `plan.roots`), and each nominated directory reuses `artifact_candidate` and `artifact_candidate_proposed` with reason `tmp build dir (cargo target, content-verified)`.
+
 ---
 
 ## 5. JSON Representation Example

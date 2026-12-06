@@ -31,6 +31,8 @@ Deletion is plan-bound by design:
 
 1. **Audit observes:** The filesystem is scanned with intelligent traversal barriers to avoid crawling massive dependencies (like `node_modules` or `target`) while accurately inventorying hidden tool caches (`.cargo`, `.cache`, `.npm`, etc.).
 2. **Plan proposes:** A dry run generates a reviewable JSON plan identifying cleanup candidates based on age, size, and tool-specific heuristics. Add `--include-global-caches` to nominate regenerable global caches (`.cargo/registry`, `Library/Caches`, etc.). Safety filters: any candidate containing git-tracked files is dropped from the plan, and installed extensions/plugins/tool caches are fenced off as package stores (never nominated).
+
+   When `--root` is omitted, `plan build` also scans recognised temp directories (`/private/tmp`, `/private/var/tmp`, `$TMPDIR`, `~/tmp`, `~/.tmp`; replaceable via `OCLNR_TMP_ROOTS`) and nominates idle, content-verified cargo target directories (at least `--tmp-min-idle-hours` old, default 4, with no live process using them). Opt out with `--no-tmp-dirs`; an explicit `--root` stays scoped unless `--include-tmp-dirs` is passed. Temp-root items are re-checked for liveness and post-plan writes at `delete execute`.
 3. **Human reviews:** The user inspects the plan or the emitted Object-Centric Event Log (OCEL v2) to verify what will be deleted.
 4. **Delete executes only from a saved plan:** The scanner is disabled during deletion. The utility reads the reviewed plan and strictly deletes only the exact paths listed.
 5. **Receipt records the result:** Progress and consequences are tracked without fresh discovery. Receipt verification (`oclnr receipt verify`) checks that measured volume delta is within tolerance of claimed reclaim; a shortfall attributable to APFS snapshot pinning is surfaced as an informational `SnapshotPinned` issue, not a `BytesFreedMismatch` failure.
@@ -95,6 +97,8 @@ delete — a plan claiming more; any plan containing an Unknown/Irreversible-rev
 item is skipped rather than overridden; `--ignore-recent-hours` defaults to 24h; it never
 touches Docker/Colima or wholesale `~/Library/Caches`. Every run's plan/receipt files and
 a one-line summary are logged to `~/Library/Logs/oclnr/autoclean.log`.
+
+Unscoped `autoclean run` inherits the recognised temp-root cargo target scan (`--no-tmp-dirs` opts out; `--tmp-min-idle-hours` defaults to 4), retains those items under `--builds-only`, and subjects them to `--max-reclaim-gb`.
 
 The chained `delete execute` runs with `--release-snapshots`: every dated local Time
 Machine snapshot is removed before free space is sampled, so the newest snapshot cannot

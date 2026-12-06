@@ -27,6 +27,9 @@ pub fn handle(path: Option<PathBuf>) -> anyhow::Result<()> {
     println!("\n{}", "[1/2] Scanning for ALL deps and builds (ignoring recency)...".blue());
     plan::handle(plan::PlanAction::Build {
         root: path.map(|p| vec![p]).unwrap_or_default(),
+        no_tmp_dirs: false,
+        include_tmp_dirs: false,
+        tmp_min_idle_hours: 4,
         deps: true,
         aggressive: true,
         ignore_recent_hours: 0, // EMERGENCY LEVER: Disable recency protection

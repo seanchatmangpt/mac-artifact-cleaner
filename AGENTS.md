@@ -137,7 +137,7 @@ Internal state should remain typed Rust structs and enums. JSON/OCEL are boundar
 | ID | Name | Capability | Hard Constraint | Receipt |
 |---|---|---|---|---|
 | G0 | Simple Artifact Cleaner | Finds rebuildable artifacts | No deletion without dry run | Console dry-run summary |
-| G1 | Language & Project Detection | Node, Python, Rust, Java, Go, Elixir, Erlang, Next, Nuxt, etc. | Delete candidates must be rooted in detected project context | Candidate summary |
+| G1 | Language & Project Detection | Node, Python, Rust, Java, Go, Elixir, Erlang, Next, Nuxt, etc. | Project-tree candidates must be rooted in detected project context; temp-root build outputs follow G11 | Candidate summary |
 | G2 | Traversal Barriers | Treats heavy artifact dirs as leaf buckets | Do not traverse `node_modules`, `target`, `.next`, `_build`, `.venv`, etc. during artifact scans | Barrier counters / audit events |
 | G3 | Dry-Run Plan File | Writes exact deletion plan | Delete mode consumes only a saved plan | `cleanup-plan.json` / `cleanup-plan.jsonocel` |
 | G4 | Disk Inventory & UX Visibility | Byte attribution, spinners, rates, phase markers | Inventory is read-only | `disk-audit.jsonocel` |
@@ -146,6 +146,7 @@ Internal state should remain typed Rust structs and enums. JSON/OCEL are boundar
 | G7 | OCEL v2 Reporting | Object-centric event evidence | Major operations must relate events to objects | OCEL v2 JSON report |
 | G8 | Privacy / Redaction Gate | Redacts local machine evidence for examples | Real local reports must not be committed | Privacy scan receipt |
 | G9 | Noun-Verb CLI Contract | Durable command surface via `clap-noun-verb` | CLI remains thin; domain logic stays pure | CLI doctor / doctests |
+| G11 | Content-Recognised Temp-Root Build Reclaim | Nominates cargo target dirs under recognised temp roots by content, when idle and unused | Idle ≥ `--tmp-min-idle-hours` (default 4), no live process, plan-bound, re-checked at delete time | sealed DeletionReceipt |
 
 Promotion requires:
 
@@ -230,6 +231,16 @@ daemon status
 
 autoclean run
 ```
+
+`plan build` defaults to scanning `$HOME` plus recognised temp directories
+(`/private/tmp`, `/private/var/tmp`, `$TMPDIR`, `~/tmp`, `~/.tmp`; replaced by
+`OCLNR_TMP_ROOTS` when set) when `--root` is omitted, nominating content-verified
+cargo target directories that are idle for at least `--tmp-min-idle-hours`
+(default 4) and unused by any live process. Pass `--no-tmp-dirs` to opt out, or
+`--include-tmp-dirs` to scan recognised temp directories alongside an explicit
+`--root`. Temp-root items stay plan-bound, are subject to autoclean's
+`--max-reclaim-gb` cap, and are re-checked for liveness and post-plan writes at
+`delete execute`.
 
 `plan approve` HMAC-signs a plan for deletion (secret sourced via
 `integration::config::approval_secret()`); it requires `--yes`, and requires
@@ -502,7 +513,10 @@ disk_audit
 ### 7.1 Safe / Read-Only Commands
 
 ```text
---root <PATH>                         Directory to scan; repeatable; defaults to $HOME
+--root <PATH>                         Directory to scan; repeatable; defaults to $HOME plus recognised temp directories
+--no-tmp-dirs                         Skip recognised temp directories (/private/tmp, /private/var/tmp, $TMPDIR, ~/tmp, ~/.tmp)
+--include-tmp-dirs                    Also scan recognised temp directories when --root is given
+--tmp-min-idle-hours <HOURS>          Minimum idle age in hours for temp-root build dirs (default: 4)
 --write-plan <PATH>                   Write dry-run deletion plan
 --ocel-output <PATH>                  Emit OCEL v2 JSON evidence
 --tool-roots                          Include major tool-root analysis
@@ -814,11 +828,13 @@ osx-clnr/
       ocel.rs
       redaction.rs
       time.rs
+      tmp_roots.rs
     integration/
       fs.rs
       tmutil.rs
       docker.rs
       progress.rs
+      tmp_roots.rs
   docs/
     GALL_CHECKPOINTS.md
     PRIVACY_MODEL.md

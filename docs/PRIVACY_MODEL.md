@@ -54,6 +54,9 @@ pub fn redact_path(path: &str) -> String {
 > [!NOTE]
 > This pattern matches home directories on macOS. It replaces exact paths dynamically and does not touch system directories or general paths that do not leak individual developer usernames.
 
+> [!WARNING]
+> macOS `$TMPDIR` resolves to `/private/var/folders/<xx>/<id>/T/`, which carries a per-user folder id (`<id>`). `redact_path` currently rewrites only `/Users/<user>/...` prefixes and leaves `/private/var/folders/<xx>/<id>/T/` untouched; treat plans or logs referencing `$TMPDIR` as machine-local evidence and do not commit them unredacted.
+
 ---
 
 ## 3. Sensitive Data Classification

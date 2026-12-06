@@ -63,6 +63,17 @@ pub enum AutocleanAction {
         /// without the exclusion.
         #[arg(long)]
         exclude_live_cwds: bool,
+        /// Do not scan recognised temp directories (/private/tmp, /private/var/tmp, $TMPDIR,
+        /// ~/tmp, ~/.tmp) during `plan build`.
+        #[arg(long)]
+        no_tmp_dirs: bool,
+        /// Minimum idle age in hours for a temp-root build dir to be nominated (default: 4; minimum 1).
+        #[arg(
+            long,
+            default_value_t = crate::domain::tmp_roots::DEFAULT_TMP_MIN_IDLE_HOURS,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        tmp_min_idle_hours: u64,
     },
     /// Show the standing of unattended runs, parsed from
     /// `~/Library/Logs/oclnr/autoclean.log`: last outcome, freed bytes,
@@ -78,12 +89,16 @@ pub fn handle(action: AutocleanAction) -> anyhow::Result<()> {
             yes,
             builds_only,
             exclude_live_cwds,
+            no_tmp_dirs,
+            tmp_min_idle_hours,
         } => run(RunOptions {
             max_reclaim_gb,
             ignore_recent_hours,
             yes,
             builds_only,
             exclude_live_cwds,
+            no_tmp_dirs,
+            tmp_min_idle_hours,
         }),
         AutocleanAction::Status => print_status(),
     }
@@ -492,6 +507,8 @@ pub struct RunOptions {
     pub yes: bool,
     pub builds_only: bool,
     pub exclude_live_cwds: bool,
+    pub no_tmp_dirs: bool,
+    pub tmp_min_idle_hours: u64,
 }
 
 /// Narrows a freshly built plan for the pressure path: keep only regenerable
@@ -509,12 +526,13 @@ fn narrow_plan_items(
 ) -> anyhow::Result<(Vec<crate::domain::plan::PlanItem>, String)> {
     use crate::domain::pressure::{
         exclude_live_cwds, exclude_recent, restore_unbusy_fanout_leases,
-        retain_regenerable_build_dirs, significant_cwds,
+        retain_regenerable_build_dirs_with_tmp, significant_cwds,
     };
     let mut notes = Vec::new();
     let mut items = items;
     if opts.builds_only {
-        let (kept, dropped) = retain_regenerable_build_dirs(items);
+        let temp_roots = crate::integration::tmp_roots::resolve_temp_roots().unwrap_or_default();
+        let (kept, dropped) = retain_regenerable_build_dirs_with_tmp(items, &temp_roots);
         let lease = |items: &[crate::domain::plan::PlanItem]| {
             items.iter().filter(|i| crate::domain::pressure::is_fanout_lease_item(i)).count()
         };
@@ -636,7 +654,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         "--aggressive",
         "--ignore-recent-hours",
         &ignore_recent_hours.to_string(),
+        "--tmp-min-idle-hours",
+        &opts.tmp_min_idle_hours.to_string(),
     ]);
+    if opts.no_tmp_dirs {
+        build_cmd.arg("--no-tmp-dirs");
+    }
     if !opts.builds_only {
         build_cmd.arg("--include-global-caches");
     }

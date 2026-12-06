@@ -19,6 +19,7 @@ pub mod pressure;
 pub mod progress;
 pub mod r_projection;
 pub mod scan_cache;
+pub mod tmp_roots;
 pub mod tmutil;
 pub mod toolchain;
 pub mod xcode;

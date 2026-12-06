@@ -327,7 +327,11 @@ pub struct ArgsSnapshot {
 /// (`target-m10`, `target-shared`, `doctor-target`, `_t-fix`) are the same
 /// kind of lease. The integration layer still requires a cargo
 /// `CACHEDIR.TAG` before those extended names are nominated.
-pub const CLASSIFIER_REVISION: u32 = 8;
+/// v9 (2026-12-02): cargo build dirs under the recognised temp roots
+/// (`/private/tmp`, `/private/var/tmp`, `$TMPDIR`, `~/tmp`, `~/.tmp`) are
+/// nominated by CONTENT (`domain::tmp_roots`) — a name-based ruleset cannot
+/// see them, so r8 scan caches must be dropped, not replayed.
+pub const CLASSIFIER_REVISION: u32 = 9;
 
 /// Namespace for the persistent scan cache: every input that changes what a
 /// directory's cached `candidates_list` would contain.
@@ -1975,11 +1979,12 @@ mod lane_build_root_tests {
             .all(|c| c.path.file_name().and_then(|n| n.to_str()) != Some("src")));
     }
 
-    /// The ruleset revision was bumped to 8 when alternate Cargo target
-    /// directory names became leases, so an r7 scan cache cannot hide them.
+    /// The ruleset revision was bumped to 9 when cargo build dirs under the
+    /// recognised temp roots became content-recognised candidates, so an
+    /// r8 scan cache cannot hide them.
     #[test]
-    fn classifier_revision_is_8() {
-        assert_eq!(CLASSIFIER_REVISION, 8);
-        assert!(scan_cache_revision_prefix().starts_with("scan-r8-"));
+    fn classifier_revision_is_9() {
+        assert_eq!(CLASSIFIER_REVISION, 9);
+        assert!(scan_cache_revision_prefix().starts_with("scan-r9-"));
     }
 }

@@ -409,6 +409,18 @@ fn is_under_workspace_scratch(path: &std::path::Path) -> bool {
 ///     ),
 ///     Reversibility::Reversible
 /// );
+///
+/// // Positive: a temp-root cargo build dir is regenerable build output —
+/// // the tmp-build reason carries "target", so autoclean (which defers
+/// // Unknown items) can reclaim it under its idle/liveness gates.
+/// assert_eq!(
+///     classify_reversibility_at(
+///         PlanItemKind::Dir,
+///         osx_clnr::domain::tmp_roots::TMP_BUILD_REASON,
+///         Path::new("/private/tmp/pl-b12"),
+///     ),
+///     Reversibility::Reversible
+/// );
 /// ```
 pub fn classify_reversibility_at(
     kind: PlanItemKind,

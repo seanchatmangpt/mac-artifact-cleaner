@@ -67,6 +67,7 @@ sequenceDiagram
     actor User
     participant CLI as Nouns::Plan
     participant FS as Integration::FS
+    participant Tmp as Integration::TmpRoots
     participant Domain as Domain::Artifact
     participant Plan as Domain::Plan
     participant Disk as Filesystem (OS)
@@ -78,6 +79,14 @@ sequenceDiagram
     Note over FS: (Same logic as Audit Phase)
     
     FS-->>CLI: Scan Complete
+    
+    alt temp roots enabled (default when --root omitted, or --include-tmp-dirs; not --no-tmp-dirs)
+        CLI->>Tmp: scan_tmp_build_roots(temp_roots, min_idle_secs, now)
+        Tmp->>Disk: depth 1-2 content check + liveness (lsof/ps/flock) + mtime
+        Tmp-->>CLI: idle cargo target Candidates (fail closed if liveness unknown)
+    else --no-tmp-dirs or scoped --root without --include-tmp-dirs
+        Note over CLI: Skip recognised temp directories
+    end
     
     CLI->>CLI: Map Candidates to PlanItems
     
