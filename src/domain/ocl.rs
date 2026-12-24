@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 ///     path: PathBuf::from("/tmp/proj/target"),
 ///     size: 1024,
 ///     modified: 0,
-///     blake3_hash: None,
+///     sha512_hash: None,
 ///     reason: "rust build artifact".to_string(),
 ///     last_seen: 0,
 /// };
@@ -36,7 +36,7 @@ pub struct OclArtifact {
     pub path: PathBuf,
     pub size: u64,
     pub modified: u64,
-    pub blake3_hash: Option<String>,
+    pub sha512_hash: Option<String>,
     pub reason: String,
     pub last_seen: u64,
 }

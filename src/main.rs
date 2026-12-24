@@ -25,8 +25,20 @@
 // duplication that happened to skip policy loading; it is not needed for
 // `oclnr github ...` to work, and removing it makes `--policy` apply
 // uniformly across every noun.
-fn main() -> anyhow::Result<()> {
-    osx_clnr::nouns::handle_cli()
+fn main() {
+    if let Err(err) = osx_clnr::nouns::handle_cli() {
+        // Exit-code contract: 2 = drift signal (launchd-gateable), 1 = tool
+        // failure. This is the repo's only std::process::exit, by design:
+        // a launchd/cron supervisor must be able to distinguish "the tool
+        // broke" from "the free-space series drifted" without parsing text.
+        if err.chain().any(|cause| cause.is::<osx_clnr::domain::spc::DriftSignalError>()) {
+            eprintln!("DRIFT SIGNAL: free-space series violated a Western Electric run rule.");
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+        eprintln!("Error: {err:?}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

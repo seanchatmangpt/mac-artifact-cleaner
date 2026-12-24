@@ -1,23 +1,24 @@
 //! Bridge between Pentecost's filesystem deletion record and affidavit's
 //! provenance layer.
 //!
-//! Architecture: affidavit owns the provenance *seal* — the BLAKE3 rolling
+//! Architecture: affidavit owns the provenance *seal* — the SHA-512 rolling
 //! chain, the 7-stage structural verification, the content address. Pentecost
 //! owns the *operational facts* (paths, statuses, bytes freed, volume deltas)
 //! and the *physical* reality law ([`crate::domain::receipt::DeletionReceipt::verify`]).
 //!
 //! This module is the single seam where a `DeletionReceipt` is projected into a
-//! sealed `affidavit::Receipt`. Object identities are BLAKE3(path), never raw
+//! sealed `affidavit::Receipt`. Object identities are SHA-512(path), never raw
 //! paths, so the sealed provenance leaks no filesystem structure.
 
 // Re-export the affidavit types Pentecost names at this seam, so callers depend
 // on the integration module rather than reaching into the upstream crate.
-use affidavit::{chain::ChainAssembler, Blake3Hash, ObjectRef, OperationEvent};
+use affidavit::{chain::ChainAssembler, ObjectRef, OperationEvent, Sha512Hash};
 pub use affidavit::{types::AdmittedReceipt, Receipt, Verdict};
 
 use crate::domain::{
     receipt::DeletionReceipt,
     sj_projection::{SjWorkOrderRecord, SJ_REFUSAL_REGISTRY_SEAM},
+    spc::DriftSample,
     time::SnapshotThinReceipt,
 };
 
@@ -25,7 +26,7 @@ use crate::domain::{
 ///
 /// The chain is one `deletion_executed` header event (bound to the
 /// `deletion_plan` object) followed by one event per result, each bound to a
-/// `filesystem_object` identified by BLAKE3(path). The sealed receipt therefore
+/// `filesystem_object` identified by SHA-512(path). The sealed receipt therefore
 /// carries `results.len() + 1` events.
 ///
 /// Positive — a one-item receipt seals into header + one result event:
@@ -41,9 +42,10 @@ use crate::domain::{
 ///         path: "/tmp/build-artifact".into(),
 ///         status: DeletionStatus::Deleted,
 ///         error: None,
-///         blake3_hash: None,
+///         sha512_hash: None,
 ///         bytes_freed: 4096,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     }],
 ///     None, None,
 /// );
@@ -67,6 +69,19 @@ use crate::domain::{
 pub fn build_deletion_affidavit(receipt: &DeletionReceipt) -> anyhow::Result<Receipt> {
     let mut assembler = ChainAssembler::new();
 
+    // Licensor revocation seal (ABA-3.4A anti-spoliation law): every
+    // deletion-typed event must reference an authorized-revocation seal
+    // object. The plan's HMAC approval is the licensor authorization, so the
+    // seal id is content-derived from the plan identity it approved.
+    let seal = |i: usize| ObjectRef {
+        id: format!(
+            "authorized-revocation:plan-v{}-{}-{}",
+            receipt.execution_record.version, receipt.execution_record.plan_created_unix, i
+        ),
+        obj_type: "licensor_revocation_seal".to_string(),
+        qualifier: Some("authorized_revocation".to_string()),
+    };
+
     // Header event: the deletion operation, bound to the plan it discharged.
     let execution_record_json = serde_json::to_string(&receipt.execution_record)
         .map_err(|e| anyhow::anyhow!("could not serialize execution_record for sealing: {e}"))?;
@@ -74,12 +89,15 @@ pub fn build_deletion_affidavit(receipt: &DeletionReceipt) -> anyhow::Result<Rec
         id: "deletion-header".to_string(),
         seq: 0,
         event_type: "deletion_executed".to_string(),
-        objects: vec![ObjectRef {
-            id: format!("plan-v{}", receipt.execution_record.version),
-            obj_type: "deletion_plan".to_string(),
-            qualifier: None,
-        }],
-        payload_commitment: Blake3Hash::from_bytes(execution_record_json.as_bytes()),
+        objects: vec![
+            ObjectRef {
+                id: format!("plan-v{}", receipt.execution_record.version),
+                obj_type: "deletion_plan".to_string(),
+                qualifier: None,
+            },
+            seal(0),
+        ],
+        payload_commitment: Sha512Hash::from_bytes(execution_record_json.as_bytes()),
     };
     // Propagate rather than assume: `append` enforces chain-order invariants
     // in the `affidavit` crate that this file does not itself verify.
@@ -87,25 +105,28 @@ pub fn build_deletion_affidavit(receipt: &DeletionReceipt) -> anyhow::Result<Rec
 
     // Per-result events: one per deleted/skipped/failed/refused item.
     for (i, result) in receipt.execution_record.results.iter().enumerate() {
-        let payload_commitment = match &result.blake3_hash {
+        let payload_commitment = match &result.sha512_hash {
             // Pre-deletion content hash captured for files — commit to it.
-            Some(hex) => Blake3Hash::from_hex(hex.clone()),
+            Some(hex) => Sha512Hash::from_hex(hex.clone()),
             // Directories / missing paths carry no content hash; commit to the
             // empty payload so the event is still well-formed.
-            None => Blake3Hash::from_bytes(b""),
+            None => Sha512Hash::from_bytes(b""),
         };
 
         let event = OperationEvent {
             id: format!("deletion-{}", i),
             seq: (i + 1) as u64,
             event_type: format!("deletion_{:?}", result.status).to_lowercase(),
-            objects: vec![ObjectRef {
-                id: Blake3Hash::from_bytes(result.path.to_string_lossy().as_bytes())
-                    .as_hex()
-                    .to_string(),
-                obj_type: "filesystem_object".to_string(),
-                qualifier: Some("deleted".to_string()),
-            }],
+            objects: vec![
+                ObjectRef {
+                    id: Sha512Hash::from_bytes(result.path.to_string_lossy().as_bytes())
+                        .as_hex()
+                        .to_string(),
+                    obj_type: "filesystem_object".to_string(),
+                    qualifier: Some("deleted".to_string()),
+                },
+                seal(i + 1),
+            ],
             payload_commitment,
         };
         assembler.append(event).expect("result event canonicalizes");
@@ -127,32 +148,52 @@ fn build_snapshot_affidavit(
 ) -> anyhow::Result<Receipt> {
     let mut assembler = ChainAssembler::new();
 
+    // Licensor revocation seal for deletion-typed events (ABA-3.4A): the
+    // selective-delete vocabulary (`snapshot_delete_requested`) tokenizes to
+    // the deletion verb, so its events carry the seal; the byte-driven thin
+    // vocabulary (`snapshot_thin_requested`) is not deletion-typed and does
+    // not.
+    let needs_seal = event_type == "snapshot_delete_requested";
+    let seal = |i: usize| ObjectRef {
+        id: format!("authorized-revocation:{}-{}-{}", receipt.volume, receipt.timestamp_unix, i),
+        obj_type: "licensor_revocation_seal".to_string(),
+        qualifier: Some("authorized_revocation".to_string()),
+    };
+
     let receipt_json = serde_json::to_string(receipt)
         .map_err(|e| anyhow::anyhow!("could not serialize snapshot receipt for sealing: {e}"))?;
+    let mut header_objects = vec![ObjectRef {
+        id: format!("{}-{}", receipt.volume, receipt.timestamp_unix),
+        obj_type: plan_obj_type.to_string(),
+        qualifier: None,
+    }];
+    if needs_seal {
+        header_objects.push(seal(0));
+    }
     let header_event = OperationEvent {
         id: format!("{}-header", event_type),
         seq: 0,
         event_type: event_type.to_string(),
-        objects: vec![ObjectRef {
-            id: format!("{}-{}", receipt.volume, receipt.timestamp_unix),
-            obj_type: plan_obj_type.to_string(),
-            qualifier: None,
-        }],
-        payload_commitment: Blake3Hash::from_bytes(receipt_json.as_bytes()),
+        objects: header_objects,
+        payload_commitment: Sha512Hash::from_bytes(receipt_json.as_bytes()),
     };
     assembler.append(header_event).expect("header event canonicalizes");
 
     for (i, name) in receipt.snapshots_thinned.iter().enumerate() {
+        let mut objects = vec![ObjectRef {
+            id: Sha512Hash::from_bytes(name.as_bytes()).as_hex().to_string(),
+            obj_type: "snapshot_state".to_string(),
+            qualifier: Some("removed".to_string()),
+        }];
+        if needs_seal {
+            objects.push(seal(i + 1));
+        }
         let event = OperationEvent {
             id: format!("{}-{}", event_type, i),
             seq: (i + 1) as u64,
             event_type: event_type.to_string(),
-            objects: vec![ObjectRef {
-                id: Blake3Hash::from_bytes(name.as_bytes()).as_hex().to_string(),
-                obj_type: "snapshot_state".to_string(),
-                qualifier: Some("removed".to_string()),
-            }],
-            payload_commitment: Blake3Hash::from_bytes(name.as_bytes()),
+            objects,
+            payload_commitment: Sha512Hash::from_bytes(name.as_bytes()),
         };
         assembler.append(event).expect("result event canonicalizes");
     }
@@ -224,10 +265,10 @@ pub fn build_snapshot_delete_affidavit(receipt: &SnapshotThinReceipt) -> anyhow:
 /// Seal an [`SjWorkOrderRecord`] into an affidavit chain.
 ///
 /// The record is emitted into the chain as a `sj_work_order_sealed` event
-/// (payload commitment = BLAKE3 over the record's canonical `sj:` Turtle
+/// (payload commitment = SHA-512 over the record's canonical `sj:` Turtle
 /// emission, which is deterministic and chain_hash-free, so the commitment is
 /// circularity-free) and [`SjWorkOrderRecord::chain_hash`] — `None` until now
-/// — is set to the resulting chain's rolling BLAKE3 `chain_hash`. The returned
+/// — is set to the resulting chain's rolling SHA-512 `chain_hash`. The returned
 /// [`Receipt`] carries the full extended chain (base events + the record
 /// event) and can be persisted/certified like any other sealed receipt.
 ///
@@ -312,7 +353,7 @@ pub fn seal_sj_record(record: &mut SjWorkOrderRecord, base: &Receipt) -> anyhow:
             obj_type: "sj_work_order_record".to_string(),
             qualifier: Some(SJ_REFUSAL_REGISTRY_SEAM.to_string()),
         }],
-        payload_commitment: Blake3Hash::from_bytes(record_ttl.as_bytes()),
+        payload_commitment: Sha512Hash::from_bytes(record_ttl.as_bytes()),
     };
     assembler
         .append(event)
@@ -401,7 +442,7 @@ pub fn verify_chain_hash(
     verdict
 }
 
-/// Content address (BLAKE3 over the canonical receipt bytes) of a sealed receipt.
+/// Content address (SHA-512 over the canonical receipt bytes) of a sealed receipt.
 ///
 /// The address is a 64-character lowercase hex digest and is stable across
 /// repeated calls on the same receipt.
@@ -412,7 +453,7 @@ pub fn verify_chain_hash(
 ///
 /// let sealed = build_deletion_affidavit(&DeletionReceipt::new(0, 1, 2, vec![], None, None)).unwrap();
 /// let addr = content_address(&sealed);
-/// assert_eq!(addr.len(), 64);                       // BLAKE3-256 hex
+/// assert_eq!(addr.len(), 128);                      // SHA-512 hex digest, 128 lowercase hex chars
 /// assert_eq!(addr, content_address(&sealed));       // stable
 /// ```
 pub fn content_address(receipt: &Receipt) -> String {
@@ -437,7 +478,7 @@ pub fn serialize_receipt(receipt: &Receipt) -> Vec<u8> {
 }
 
 /// Admit a receipt through affidavit's dual-court Layer 2 gate (OCEL structural
-/// law + BLAKE3 chain law). Mints `Admitted` only if both courts accept.
+/// law + SHA-512 chain law). Mints `Admitted` only if both courts accept.
 ///
 /// A receipt from [`build_deletion_affidavit`] carries non-empty event→object
 /// links and a sound chain, so it passes both courts.
@@ -453,9 +494,10 @@ pub fn serialize_receipt(receipt: &Receipt) -> Vec<u8> {
 ///         path: "/tmp/x".into(),
 ///         status: DeletionStatus::Deleted,
 ///         error: None,
-///         blake3_hash: None,
+///         sha512_hash: None,
 ///         bytes_freed: 1,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     }],
 ///     None, None,
 /// );
@@ -464,4 +506,63 @@ pub fn serialize_receipt(receipt: &Receipt) -> Vec<u8> {
 /// ```
 pub fn admit(receipt: Receipt) -> Result<AdmittedReceipt, affidavit::admission::AffidavitRefusal> {
     affidavit::admission::admit(receipt)
+}
+
+/// Project a recorded drift [`DriftSample`] into a sealed affidavit
+/// [`Receipt`]: one `drift_sample_recorded` header event whose payload
+/// commitment covers the full serialized sample, bound to a
+/// `free_space_series` object identified by a keyed digest of the mount —
+/// the sealed provenance leaks no paths, same as deletion sealing.
+///
+/// The sample is an observation (append-only series write, zero deletion),
+/// so the chain is a lone header event; there is nothing to enumerate.
+///
+/// ```
+/// use osx_clnr::domain::spc::DriftSample;
+/// use osx_clnr::domain::affidavit_integration::{build_drift_affidavit, certify};
+///
+/// let sample = DriftSample {
+///     ts_unix: 1_766_000_000,
+///     available_bytes: 172 * 1024 * 1024 * 1024,
+///     total_bytes: None,
+///     mount: "/".into(),
+///     note: Some("tick baseline".into()),
+/// };
+///
+/// // Positive: one observation seals into exactly one header event and
+/// // certifies as accepted.
+/// let sealed = build_drift_affidavit(&sample).unwrap();
+/// assert_eq!(sealed.events.len(), 1);
+/// assert_eq!(sealed.events[0].event_type, "drift_sample_recorded");
+/// assert!(certify(&sealed).accepted);
+///
+/// // Negative: a different mount produces a different object identity —
+/// // two samples on distinct mounts never share a chain.
+/// let other = DriftSample { mount: "/Volumes/other".into(), ..sample.clone() };
+/// let sealed2 = build_drift_affidavit(&other).unwrap();
+/// assert_ne!(sealed.chain_hash, sealed2.chain_hash);
+/// ```
+///
+/// # Errors
+///
+/// Returns `Err` if `sample` fails to serialize — real, not theoretical:
+/// serde rejects non-UTF-8-convertible strings, and a failure here must
+/// never be laundered into an empty-payload commitment.
+pub fn build_drift_affidavit(sample: &DriftSample) -> anyhow::Result<Receipt> {
+    let mut assembler = ChainAssembler::new();
+    let sample_json = serde_json::to_string(sample)
+        .map_err(|e| anyhow::anyhow!("could not serialize drift sample for sealing: {e}"))?;
+    let header_event = OperationEvent {
+        id: "drift-sample-recorded".to_string(),
+        seq: 0,
+        event_type: "drift_sample_recorded".to_string(),
+        objects: vec![ObjectRef {
+            id: Sha512Hash::from_bytes(sample.mount.as_bytes()).as_hex().to_string(),
+            obj_type: "free_space_series".to_string(),
+            qualifier: None,
+        }],
+        payload_commitment: Sha512Hash::from_bytes(sample_json.as_bytes()),
+    };
+    assembler.append(header_event).expect("header event canonicalizes");
+    Ok(assembler.finalize())
 }

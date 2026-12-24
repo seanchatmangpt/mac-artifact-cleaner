@@ -29,13 +29,13 @@ use crate::domain::artifact::{Candidate, DirSnapshot};
 /// use std::path::Path;
 ///
 /// // Positive: unreadable-without-consent subtrees are gated.
-/// assert!(is_tcc_gate_path(Path::new("/Users/j/Library/Mail")));
-/// assert!(is_tcc_gate_path(Path::new("/Users/j/Library/Mail/V9")));
-/// assert!(is_tcc_gate_path(Path::new("/Users/j/.Trash/junk")));
+/// assert!(is_tcc_gate_path(Path::new("/Users/example/Library/Mail")));
+/// assert!(is_tcc_gate_path(Path::new("/Users/example/Library/Mail/V9")));
+/// assert!(is_tcc_gate_path(Path::new("/Users/example/.Trash/junk")));
 ///
 /// // Negative: scannable tool roots are not gated.
-/// assert!(!is_tcc_gate_path(Path::new("/Users/j/Library/Caches/go-build")));
-/// assert!(!is_tcc_gate_path(Path::new("/Users/j/proj/target")));
+/// assert!(!is_tcc_gate_path(Path::new("/Users/example/Library/Caches/go-build")));
+/// assert!(!is_tcc_gate_path(Path::new("/Users/example/proj/target")));
 /// ```
 pub fn is_tcc_gate_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
@@ -241,17 +241,17 @@ pub fn is_orphan_node_modules(snap: &DirSnapshot) -> bool {
 /// use std::path::Path;
 ///
 /// // Positive: build roots under tmp scratch areas.
-/// assert!(is_tmp_lane_build_root(Path::new("/Users/j/.cache/tmp/base-2/runs/x/_build")));
+/// assert!(is_tmp_lane_build_root(Path::new("/Users/example/.cache/tmp/base-2/runs/x/_build")));
 /// assert!(is_tmp_lane_build_root(Path::new("/private/tmp/laneA/_build-laneW984dj")));
 /// assert!(is_tmp_lane_build_root(Path::new("/var/folders/aa/T/target")));
 ///
 /// // Negative: the canonical checkout's own build dirs are NOT tmp roots.
-/// assert!(!is_tmp_lane_build_root(Path::new("/Users/j/xaas/_build")));
-/// assert!(!is_tmp_lane_build_root(Path::new("/Users/j/xaas/_build-laneX")));
-/// assert!(!is_tmp_lane_build_root(Path::new("/Users/j/osx-clnr/target")));
+/// assert!(!is_tmp_lane_build_root(Path::new("/Users/example/xaas/_build")));
+/// assert!(!is_tmp_lane_build_root(Path::new("/Users/example/xaas/_build-laneX")));
+/// assert!(!is_tmp_lane_build_root(Path::new("/Users/example/osx-clnr/target")));
 ///
 /// // Refusal: no tmp component → out of scope for this class.
-/// assert!(!is_tmp_lane_build_root(Path::new("/Users/j/proj/deps")));
+/// assert!(!is_tmp_lane_build_root(Path::new("/Users/example/proj/deps")));
 /// ```
 pub fn is_tmp_lane_build_root(path: &Path) -> bool {
     let comps: Vec<&str> = path.components().filter_map(|c| c.as_os_str().to_str()).collect();
@@ -274,13 +274,13 @@ pub fn is_tmp_lane_build_root(path: &Path) -> bool {
 /// use osx_clnr::domain::disk_scan::is_tmp_pack_file;
 /// use std::path::Path;
 ///
-/// assert!(is_tmp_pack_file(Path::new("/Users/j/erlmcp/.git/objects/pack/tmp_pack_QIkM2S")));
+/// assert!(is_tmp_pack_file(Path::new("/Users/example/erlmcp/.git/objects/pack/tmp_pack_QIkM2S")));
 ///
 /// // Negative: real pack files are not temporaries.
-/// assert!(!is_tmp_pack_file(Path::new("/Users/j/erlmcp/.git/objects/pack/pack-abc123.pack")));
+/// assert!(!is_tmp_pack_file(Path::new("/Users/example/erlmcp/.git/objects/pack/pack-abc123.pack")));
 ///
 /// // Negative: a tmp_pack outside .git is out of scope.
-/// assert!(!is_tmp_pack_file(Path::new("/Users/j/tmp/tmp_pack_QIkM2S")));
+/// assert!(!is_tmp_pack_file(Path::new("/Users/example/tmp/tmp_pack_QIkM2S")));
 /// ```
 pub fn is_tmp_pack_file(path: &Path) -> bool {
     path.to_string_lossy().contains("/.git/objects/pack/tmp_pack_")
@@ -313,7 +313,7 @@ pub fn is_tmp_pack_file(path: &Path) -> bool {
 /// )));
 ///
 /// // Negative: an arbitrary Cache dir outside an .app bundle is out of scope.
-/// assert!(!is_electron_http_cache_dir(Path::new("/Users/j/proj/Cache")));
+/// assert!(!is_electron_http_cache_dir(Path::new("/Users/example/proj/Cache")));
 ///
 /// // Refusal: a Service Worker sibling refuses the nomination.
 /// assert!(electron_cache_refused(Path::new("/App/Z.app/Contents/a/Cache"), true));
@@ -327,6 +327,25 @@ pub fn is_electron_http_cache_dir(path: &Path) -> bool {
 
 /// Refusal half of the Electron HTTP-cache class: a `Service Worker/` sibling
 /// refuses the whole nomination (see `is_electron_http_cache_dir`).
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::disk_scan::electron_cache_refused;
+/// use std::path::Path;
+///
+/// let cache = Path::new("/Applications/Zed.app/Contents/Resources/app/Cache");
+///
+/// // Positive: a Service Worker sibling refuses the cache nomination.
+/// assert!(electron_cache_refused(cache, true));
+///
+/// // Negative: no sibling — the nomination stands.
+/// assert!(!electron_cache_refused(cache, false));
+///
+/// // Refusal tier: the sibling flag alone refuses nothing — a non-cache
+/// // path outside an .app bundle is out of scope regardless of the flag.
+/// assert!(!electron_cache_refused(Path::new("/Users/example/proj/Cache"), true));
+/// ```
 pub fn electron_cache_refused(path: &Path, has_service_worker_sibling: bool) -> bool {
     has_service_worker_sibling && is_electron_http_cache_dir(path)
 }
@@ -347,15 +366,15 @@ pub fn electron_cache_refused(path: &Path, has_service_worker_sibling: bool) -> 
 /// use osx_clnr::domain::disk_scan::build_tool_cache_candidates;
 /// use std::path::Path;
 ///
-/// let home = Path::new("/Users/j");
+/// let home = Path::new("/Users/example");
 /// let c = build_tool_cache_candidates(home);
 ///
 /// // Positive: the new named caches.
-/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/Library/Caches/dotslash")));
-/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/Library/Caches/BytecodeAlliance.wasmtime")));
-/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/Library/Caches/node-gyp")));
-/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/Library/Caches/pyinstaller")));
-/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/.terraform/providers")));
+/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/Library/Caches/dotslash")));
+/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/Library/Caches/BytecodeAlliance.wasmtime")));
+/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/Library/Caches/node-gyp")));
+/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/Library/Caches/pyinstaller")));
+/// assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/.terraform/providers")));
 ///
 /// // Refusal: nothing outside home.
 /// assert!(c.iter().all(|(p, _)| p.starts_with(home)));
@@ -505,11 +524,11 @@ pub fn is_operator_call_reason(reason: &str) -> bool {
 /// use osx_clnr::domain::disk_scan::is_installer_dmg;
 /// use std::path::Path;
 ///
-/// assert!(is_installer_dmg(Path::new("/Users/j/Downloads/Xcode_16.dmg"), 200_000_000));
+/// assert!(is_installer_dmg(Path::new("/Users/example/Downloads/Xcode_16.dmg"), 200_000_000));
 /// // Too small.
-/// assert!(!is_installer_dmg(Path::new("/Users/j/Downloads/notes.dmg"), 5_000_000));
+/// assert!(!is_installer_dmg(Path::new("/Users/example/Downloads/notes.dmg"), 5_000_000));
 /// // Wrong extension.
-/// assert!(!is_installer_dmg(Path::new("/Users/j/Downloads/big.zip"), 200_000_000));
+/// assert!(!is_installer_dmg(Path::new("/Users/example/Downloads/big.zip"), 200_000_000));
 /// ```
 pub fn is_installer_dmg(path: &Path, size_bytes: u64) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -529,14 +548,14 @@ pub fn is_installer_dmg(path: &Path, size_bytes: u64) -> bool {
 /// use osx_clnr::domain::disk_scan::is_stale_archive;
 /// use std::path::Path;
 ///
-/// assert!(is_stale_archive(Path::new("/Users/j/Archive 3.zip"), 988 * 1024 * 1024, 200));
-/// assert!(is_stale_archive(Path::new("/Users/j/Downloads/backup-critical.tar.gz"), 1_300_000_000, 365));
+/// assert!(is_stale_archive(Path::new("/Users/example/Archive 3.zip"), 988 * 1024 * 1024, 200));
+/// assert!(is_stale_archive(Path::new("/Users/example/Downloads/backup-critical.tar.gz"), 1_300_000_000, 365));
 /// // Too small.
-/// assert!(!is_stale_archive(Path::new("/Users/j/small.zip"), 100 * 1024 * 1024, 200));
+/// assert!(!is_stale_archive(Path::new("/Users/example/small.zip"), 100 * 1024 * 1024, 200));
 /// // Too recent.
-/// assert!(!is_stale_archive(Path::new("/Users/j/Archive 3.zip"), 988 * 1024 * 1024, 30));
+/// assert!(!is_stale_archive(Path::new("/Users/example/Archive 3.zip"), 988 * 1024 * 1024, 30));
 /// // Buried in a project tree — out of scope.
-/// assert!(!is_stale_archive(Path::new("/Users/j/proj/old/archives/x.zip"), 988 * 1024 * 1024, 200));
+/// assert!(!is_stale_archive(Path::new("/Users/example/proj/old/archives/x.zip"), 988 * 1024 * 1024, 200));
 /// ```
 pub fn is_stale_archive(path: &Path, size_bytes: u64, age_days: i64) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -544,7 +563,7 @@ pub fn is_stale_archive(path: &Path, size_bytes: u64, age_days: i64) -> bool {
     let ext = if name.ends_with(".tar.gz") { "tar.gz".to_string() } else { ext };
     let root_level = path.parent().is_some_and(|p| {
         p == Path::new("/")
-            // directly inside a home dir (`/Users/<name>`)
+            // directly inside a home dir (`/Users/example`)
             || p.parent() == Some(Path::new("/Users"))
             || p.file_name()
                 .is_some_and(|f| f == "Downloads" || f == "Desktop" || f == "Documents")
@@ -578,7 +597,7 @@ mod disk_scan_r7_tests {
     /// in its enclosing scope.
     #[test]
     fn witnessed_orphan_home_node_modules() {
-        let s = snap(vec![dir("/Users/j/node_modules", "node_modules")]);
+        let s = snap(vec![dir("/Users/example/node_modules", "node_modules")]);
         assert!(is_orphan_node_modules(&s));
     }
 
@@ -587,13 +606,13 @@ mod disk_scan_r7_tests {
     #[test]
     fn witnessed_zoela_ios_build_pods() {
         let s = snap(vec![
-            file("/Users/j/zoela/Podfile.lock", "Podfile.lock"),
-            dir("/Users/j/zoela/ios", "ios"),
+            file("/Users/example/zoela/Podfile.lock", "Podfile.lock"),
+            dir("/Users/example/zoela/ios", "ios"),
         ]);
-        let c = ios_build_pods_candidates(Path::new("/Users/j/zoela"), &s);
+        let c = ios_build_pods_candidates(Path::new("/Users/example/zoela"), &s);
         assert_eq!(c.len(), 2);
-        assert!(c.iter().any(|x| x.path == Path::new("/Users/j/zoela/ios/build")));
-        assert!(c.iter().any(|x| x.path == Path::new("/Users/j/zoela/ios/Pods")));
+        assert!(c.iter().any(|x| x.path == Path::new("/Users/example/zoela/ios/build")));
+        assert!(c.iter().any(|x| x.path == Path::new("/Users/example/zoela/ios/Pods")));
     }
 
     /// Witnessed pair: autofde's `.venv` is referenced by its docs
@@ -611,34 +630,38 @@ mod disk_scan_r7_tests {
     fn witnessed_erlmcp_triplicate() {
         let day = 1_760_000_000;
         let backups = vec![
-            (PathBuf::from("/Users/j/erlmcp/b1.tar.gz"), 1_073_741_824, day),
-            (PathBuf::from("/Users/j/erlmcp/b2.tar.gz"), 1_073_741_824, day + 3600),
-            (PathBuf::from("/Users/j/erlmcp/b3.tar.gz"), 1_073_741_824, day + 7200),
+            (PathBuf::from("/Users/example/erlmcp/b1.tar.gz"), 1_073_741_824, day),
+            (PathBuf::from("/Users/example/erlmcp/b2.tar.gz"), 1_073_741_824, day + 3600),
+            (PathBuf::from("/Users/example/erlmcp/b3.tar.gz"), 1_073_741_824, day + 7200),
         ];
         let kill = triplicate_nominate(&backups);
         assert_eq!(kill.len(), 2);
-        assert!(!kill.contains(&PathBuf::from("/Users/j/erlmcp/b3.tar.gz")));
+        assert!(!kill.contains(&PathBuf::from("/Users/example/erlmcp/b3.tar.gz")));
     }
 
     /// Witnessed: `tmp_pack_QIkM2S` (607 MB) inside erlmcp's pack dir.
     #[test]
     fn witnessed_tmp_pack_qikm2s() {
-        assert!(is_tmp_pack_file(Path::new("/Users/j/erlmcp/.git/objects/pack/tmp_pack_QIkM2S")));
+        assert!(is_tmp_pack_file(Path::new(
+            "/Users/example/erlmcp/.git/objects/pack/tmp_pack_QIkM2S"
+        )));
     }
 
     /// Witnessed: `.terraform/providers` found in 15 repos — every
     /// build-tool-cache nomination set carries it.
     #[test]
     fn witnessed_terraform_providers_x15() {
-        let c = build_tool_cache_candidates(Path::new("/Users/j"));
-        assert!(c.iter().any(|(p, _)| p == Path::new("/Users/j/.terraform/providers")));
+        let c = build_tool_cache_candidates(Path::new("/Users/example"));
+        assert!(c.iter().any(|(p, _)| p == Path::new("/Users/example/.terraform/providers")));
     }
 
     /// Witnessed: xaas lane roots under `~/.cache/tmp` (2.6 GB).
     #[test]
     fn witnessed_xaas_tmp_lane_roots() {
-        assert!(is_tmp_lane_build_root(Path::new("/Users/j/.cache/tmp/base-2/runs/x/_build")));
-        assert!(is_tmp_lane_build_root(Path::new("/Users/j/.cache/tmp/base-2/runs/x/deps")));
+        assert!(is_tmp_lane_build_root(Path::new(
+            "/Users/example/.cache/tmp/base-2/runs/x/_build"
+        )));
+        assert!(is_tmp_lane_build_root(Path::new("/Users/example/.cache/tmp/base-2/runs/x/deps")));
     }
 
     /// Refusal case witnessed in the corpus: an Electron HTTP cache with a
@@ -653,8 +676,8 @@ mod disk_scan_r7_tests {
     /// TCC gate: Mail and .Trash are skip-and-report, never errors.
     #[test]
     fn tcc_gate_paths() {
-        assert!(is_tcc_gate_path(Path::new("/Users/j/Library/Mail")));
-        assert!(is_tcc_gate_path(Path::new("/Users/j/.Trash/x")));
-        assert!(!is_tcc_gate_path(Path::new("/Users/j/Library/Caches")));
+        assert!(is_tcc_gate_path(Path::new("/Users/example/Library/Mail")));
+        assert!(is_tcc_gate_path(Path::new("/Users/example/.Trash/x")));
+        assert!(!is_tcc_gate_path(Path::new("/Users/example/Library/Caches")));
     }
 }

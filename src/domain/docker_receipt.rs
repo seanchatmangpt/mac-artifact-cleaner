@@ -4,7 +4,7 @@
 //! description: `docker prune`/`colima prune` had no receipt at all — not
 //! even a plain JSON record of what was reclaimed, let alone an affidavit
 //! seal. This module adds the plain JSON record. It deliberately does
-//! **not** add an affidavit seal (BLAKE3 rolling chain via
+//! **not** add an affidavit seal (SHA-512 rolling chain via
 //! `crate::domain::affidavit_integration`, as `DeletionReceipt` has) —
 //! that would require binding a Docker prune to a plan/approval concept
 //! Docker cleanup doesn't have (there is no `docker plan approve`), and

@@ -12,8 +12,8 @@
 //!
 //! Bug (pre-fix, round 2 -- this file's main addition): the on-disk
 //! `PlanApproval.plan_hash` gate added to close round 1 was an **unkeyed**
-//! BLAKE3 content hash with no secret. A verifier proved this forgeable:
-//! without ever calling `plan_approve`, they hand-computed the same BLAKE3
+//! Unkeyed digest with no secret. A verifier proved this forgeable:
+//! without ever calling `plan_approve`, they hand-computed the same unkeyed digest
 //! hash offline (e.g. in Python) and wrote a self-forged approval block into
 //! the plan file, and `oclnr delete execute --yes` accepted it. Separately,
 //! `plan_approve` computed a real HMAC-SHA256 (`ApprovalMetadata::sign`) but
@@ -96,6 +96,7 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
             reason: "test fixture".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         }],
         vec![],
     );
@@ -125,13 +126,14 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
                 reason: "injected after approval".to_string(),
                 bytes: 0,
                 reversibility: Reversibility::Unknown,
+                retention_class: Default::default(),
             });
             plan
         }
         PlanApprovalState::ForgedPlainHashNoHmac => {
             // Exactly the verifier's demonstrated attack: never call
             // `plan_approve` / `sign_approval` at all. Hand-compute the
-            // plain content hash (this is public information -- BLAKE3, no
+            // plain content hash (this is public information -- unkeyed digest, no
             // secret, reproducible by anyone who can read the plan file) and
             // write it in as `plan_hash`, with no real HMAC.
             let forged_plain_hash = plan.content_hash();

@@ -1212,6 +1212,255 @@ pub fn build_autoclean_run_ocel(facts: &AutocleanRunFacts) -> OCEL {
     }
 }
 
+/// Facts for one gated disk-tick run (`autoclean run --gate drift`).
+#[derive(Debug, Clone, Default)]
+pub struct DiskTickFacts {
+    pub run_id: String,
+    pub gate: String,
+    pub standing: String,
+    pub escalated: bool,
+    /// Fired run-rule labels joined for the OCEL attribute; empty → not
+    /// emitted (optional-attrs law).
+    pub signals: String,
+    pub min_stale_bytes: u64,
+    pub stale_bytes: u64,
+    pub max_reclaim_gb: f64,
+    pub cap_tightened_gb: Option<f64>,
+    pub planned_bytes: u64,
+    pub freed_bytes: Option<u64>,
+    pub deferred_items: u64,
+    pub outcome: String,
+    pub plan_path: Option<String>,
+    pub receipt_path: Option<String>,
+}
+
+/// Builds the OCEL v2 evidence for one gated disk-tick run: a `disk_tick_run`
+/// object, an optional `drift_signal` object (only when rules fired — the
+/// optional-attrs adjudicator law), optional plan/receipt objects, and
+/// events for start / drift-gate stage / completion. Every event relates to
+/// the tick-run object.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::ocel::{build_disk_tick_ocel, DiskTickFacts, OcelLogAdjudicator};
+/// use wasm4pm_compat::admission::Admit;
+/// use wasm4pm_compat::evidence::Evidence;
+///
+/// // Positive: an escalated completed tick with plan + receipt artifacts
+/// // validates structurally — every relationship points at a real object.
+/// let facts = DiskTickFacts {
+///     run_id: "20261222T043000Z".into(),
+///     gate: "drift".into(),
+///     standing: "alive".into(),
+///     escalated: true,
+///     signals: "beyond-3-sigma".into(),
+///     min_stale_bytes: 5_368_709_120,
+///     stale_bytes: 20_000_000_000,
+///     cap_tightened_gb: Some(20.0),
+///     max_reclaim_gb: 50.0,
+///     planned_bytes: 15_000_000_000,
+///     freed_bytes: Some(14_000_000_000),
+///     deferred_items: 1,
+///     outcome: "completed".into(),
+///     plan_path: Some("/l/plan.json".into()),
+///     receipt_path: Some("/l/receipt.jsonocel".into()),
+/// };
+/// let log = build_disk_tick_ocel(&facts);
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(log.clone())).is_ok());
+/// assert_eq!(log.events[0].event_type, "disk_tick_started");
+///
+/// // Negative: a noop tick must NOT emit a drift_signal object — the
+/// // optional-attrs law, as an object-count law.
+/// let noop = DiskTickFacts { run_id: "r2".into(), gate: "drift".into(),
+///     standing: "noop".into(), outcome: "noop".into(), ..Default::default() };
+/// let noop_log = build_disk_tick_ocel(&noop);
+/// assert!(!noop_log.objects.iter().any(|o| o.object_type == "drift_signal"));
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(noop_log)).is_ok());
+///
+/// // Refusal: deleting a referenced object breaks referential integrity —
+/// // the adjudicator must reject the log.
+/// let mut broken = log.clone();
+///     broken.objects.retain(|o| o.object_type != "disk_tick_run");
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(broken)).is_err());
+/// ```
+pub fn build_disk_tick_ocel(facts: &DiskTickFacts) -> OCEL {
+    let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+    let run_obj_id = format!("disk-tick-run-{}", facts.run_id);
+
+    let mut objects = vec![OCELObject {
+        id: run_obj_id.clone(),
+        object_type: "disk_tick_run".to_string(),
+        attributes: vec![
+            timed_attr("run_id", &now, serde_json::json!(facts.run_id)),
+            timed_attr("gate", &now, serde_json::json!(facts.gate)),
+            timed_attr("standing", &now, serde_json::json!(facts.standing)),
+            timed_attr("outcome", &now, serde_json::json!(facts.outcome)),
+        ],
+        relationships: vec![],
+    }];
+
+    if !facts.signals.is_empty() {
+        objects.push(OCELObject {
+            id: format!("drift-signal-{}", facts.run_id),
+            object_type: "drift_signal".to_string(),
+            attributes: vec![
+                timed_attr("signals", &now, serde_json::json!(facts.signals)),
+                timed_attr("escalated", &now, serde_json::json!(facts.escalated)),
+            ],
+            relationships: vec![OCELRelationship {
+                object_id: run_obj_id.clone(),
+                qualifier: "observed-by".to_string(),
+            }],
+        });
+    }
+
+    if let Some(plan) = &facts.plan_path {
+        objects.push(OCELObject {
+            id: format!("deletion-plan-{run_id}", run_id = facts.run_id),
+            object_type: "deletion_plan".to_string(),
+            attributes: vec![timed_attr("path", &now, serde_json::json!(plan))],
+            relationships: vec![OCELRelationship {
+                object_id: run_obj_id.clone(),
+                qualifier: "produced-by".to_string(),
+            }],
+        });
+    }
+
+    if let Some(receipt) = &facts.receipt_path {
+        objects.push(OCELObject {
+            id: format!("delete-receipt-{}", facts.run_id),
+            object_type: "delete_receipt".to_string(),
+            attributes: vec![timed_attr("path", &now, serde_json::json!(receipt))],
+            relationships: vec![OCELRelationship {
+                object_id: run_obj_id.clone(),
+                qualifier: "produced-by".to_string(),
+            }],
+        });
+    }
+
+    let mut events = vec![OCELEvent {
+        id: format!("event-disk-tick-started-{}", facts.run_id),
+        event_type: "disk_tick_started".to_string(),
+        time: now,
+        attributes: vec![
+            attr("run_id", serde_json::json!(facts.run_id)),
+            attr("gate", serde_json::json!(facts.gate)),
+            attr("min_stale_bytes", serde_json::json!(facts.min_stale_bytes as i64)),
+            attr("max_reclaim_gb", serde_json::json!(facts.max_reclaim_gb)),
+        ],
+        relationships: vec![OCELRelationship {
+            object_id: run_obj_id.clone(),
+            qualifier: "run".to_string(),
+        }],
+    }];
+
+    let stage_status = if facts.escalated { "escalated" } else { "ok" };
+    let mut stage_rels =
+        vec![OCELRelationship { object_id: run_obj_id.clone(), qualifier: "run".to_string() }];
+    if !facts.signals.is_empty() {
+        stage_rels.push(OCELRelationship {
+            object_id: format!("drift-signal-{}", facts.run_id),
+            qualifier: "observed-by".to_string(),
+        });
+    }
+    events.push(OCELEvent {
+        id: format!("event-disk-tick-stage-{}", facts.run_id),
+        event_type: "disk_tick_stage_outcome".to_string(),
+        time: now,
+        attributes: vec![
+            attr("stage", serde_json::json!("drift_gate")),
+            attr("status", serde_json::json!(stage_status)),
+        ],
+        relationships: stage_rels,
+    });
+
+    events.push(OCELEvent {
+        id: format!("event-disk-tick-completed-{}", facts.run_id),
+        event_type: "disk_tick_completed".to_string(),
+        time: now,
+        attributes: vec![
+            attr("outcome", serde_json::json!(facts.outcome)),
+            attr("standing", serde_json::json!(facts.standing)),
+            attr("escalated", serde_json::json!(facts.escalated)),
+            attr("stale_bytes", serde_json::json!(facts.stale_bytes as i64)),
+            attr("planned_bytes", serde_json::json!(facts.planned_bytes as i64)),
+            attr("deferred_items", serde_json::json!(facts.deferred_items as i64)),
+        ],
+        relationships: vec![OCELRelationship {
+            object_id: run_obj_id.clone(),
+            qualifier: "run".to_string(),
+        }],
+    });
+
+    // Optional attrs on the completed event: signals + freed bytes, only
+    // when present.
+    if !facts.signals.is_empty() {
+        let e = events.last_mut().unwrap();
+        e.attributes.push(attr("signals", serde_json::json!(facts.signals)));
+    }
+    if let Some(fb) = facts.freed_bytes {
+        let e = events.last_mut().unwrap();
+        e.attributes.push(attr("freed_bytes", serde_json::json!(fb as i64)));
+    }
+
+    OCEL {
+        event_types: vec![
+            OCELType {
+                name: "disk_tick_started".to_string(),
+                attributes: vec![
+                    attr_def("run_id", "string"),
+                    attr_def("gate", "string"),
+                    attr_def("min_stale_bytes", "integer"),
+                    attr_def("max_reclaim_gb", "float"),
+                ],
+            },
+            OCELType {
+                name: "disk_tick_stage_outcome".to_string(),
+                attributes: vec![attr_def("stage", "string"), attr_def("status", "string")],
+            },
+            OCELType {
+                name: "disk_tick_completed".to_string(),
+                attributes: vec![
+                    attr_def("outcome", "string"),
+                    attr_def("standing", "string"),
+                    attr_def("escalated", "boolean"),
+                    attr_def("signals", "string"),
+                    attr_def("stale_bytes", "integer"),
+                    attr_def("planned_bytes", "integer"),
+                    attr_def("freed_bytes", "integer"),
+                    attr_def("deferred_items", "integer"),
+                ],
+            },
+        ],
+        object_types: vec![
+            OCELType {
+                name: "disk_tick_run".to_string(),
+                attributes: vec![
+                    attr_def("run_id", "string"),
+                    attr_def("gate", "string"),
+                    attr_def("standing", "string"),
+                    attr_def("outcome", "string"),
+                ],
+            },
+            OCELType {
+                name: "drift_signal".to_string(),
+                attributes: vec![attr_def("signals", "string"), attr_def("escalated", "boolean")],
+            },
+            OCELType {
+                name: "deletion_plan".to_string(),
+                attributes: vec![attr_def("path", "string")],
+            },
+            OCELType {
+                name: "delete_receipt".to_string(),
+                attributes: vec![attr_def("path", "string")],
+            },
+        ],
+        events,
+        objects,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditSummaryStats {
     pub created_at: String,
@@ -1616,5 +1865,109 @@ pub fn summarize_ocel_log(log: &OCEL) -> OcelSummary {
         event_counts,
         object_counts,
         audit_stats,
+    }
+}
+
+/// Facts for one recorded free-space drift sample (the `drift record` noun),
+/// for its OCEL v2 evidence. Pure data — the noun gathers, this layer
+/// adjudicates shapes.
+#[derive(Debug, Clone)]
+pub struct DriftRecordFacts {
+    /// The sample that was appended to the series.
+    pub sample: crate::domain::spc::DriftSample,
+    /// Series length after the append (1-based count including this sample).
+    pub series_len_after_append: usize,
+}
+
+/// Builds the OCEL v2 evidence for one drift sample: a `free_space_series`
+/// object (one per mount) and a single `drift_sample_recorded` event related
+/// to it by `sample-of`.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::ocel::{build_drift_record_ocel, DriftRecordFacts, OcelLogAdjudicator};
+/// use osx_clnr::domain::spc::DriftSample;
+/// use wasm4pm_compat::admission::Admit;
+/// use wasm4pm_compat::evidence::Evidence;
+///
+/// let facts = DriftRecordFacts {
+///     sample: DriftSample {
+///         ts_unix: 1_766_000_000,
+///         available_bytes: 172 * 1024 * 1024 * 1024,
+///         total_bytes: Some(994 * 1024 * 1024 * 1024),
+///         mount: "/".into(),
+///         note: Some("tick baseline".into()),
+///     },
+///     series_len_after_append: 3,
+/// };
+/// let log = build_drift_record_ocel(&facts);
+///
+/// // Positive: the log is structurally sound — referential integrity holds.
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(log.clone())).is_ok());
+/// assert_eq!(log.events[0].event_type, "drift_sample_recorded");
+/// assert_eq!(log.objects[0].object_type, "free_space_series");
+///
+/// // Negative: renaming the event type to an undefined name is refused —
+/// // every emitted event type must exist in the builder's own schema.
+/// let mut broken = log.clone();
+/// broken.events[0].event_type = "not_a_real_event_type".into();
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(broken)).is_err());
+///
+/// // Negative: dropping the referenced object breaks integrity too.
+/// let mut severed = log;
+/// severed.objects.clear();
+/// assert!(OcelLogAdjudicator::admit(Evidence::raw(severed)).is_err());
+/// ```
+pub fn build_drift_record_ocel(facts: &DriftRecordFacts) -> OCEL {
+    let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+    let mount = &facts.sample.mount;
+    let series_obj_id = format!("free-space-series-{mount}");
+
+    let mut event_attrs = vec![
+        attr("ts_unix", serde_json::json!(facts.sample.ts_unix)),
+        attr("available_bytes", serde_json::json!(facts.sample.available_bytes)),
+        attr("series_len", serde_json::json!(facts.series_len_after_append)),
+        attr("mount", serde_json::json!(mount)),
+    ];
+    if let Some(total) = facts.sample.total_bytes {
+        event_attrs.push(attr("total_bytes", serde_json::json!(total)));
+    }
+    if let Some(note) = &facts.sample.note {
+        event_attrs.push(attr("note", serde_json::json!(note)));
+    }
+
+    OCEL {
+        event_types: vec![OCELType {
+            name: "drift_sample_recorded".to_string(),
+            attributes: vec![
+                attr_def("ts_unix", "integer"),
+                attr_def("available_bytes", "integer"),
+                attr_def("series_len", "integer"),
+                attr_def("mount", "string"),
+                attr_def("total_bytes", "integer"),
+                attr_def("note", "string"),
+            ],
+        }],
+        object_types: vec![OCELType {
+            name: "free_space_series".to_string(),
+            attributes: vec![attr_def("mount", "string")],
+        }],
+        events: vec![OCELEvent {
+            id: format!("event-drift-sample-{}", facts.sample.ts_unix),
+            event_type: "drift_sample_recorded".to_string(),
+            time: now,
+            attributes: event_attrs,
+            relationships: vec![OCELRelationship {
+                object_id: series_obj_id.clone(),
+                qualifier: "sample-of".to_string(),
+            }],
+        }],
+        objects: vec![OCELObject {
+            id: series_obj_id,
+            object_type: "free_space_series".to_string(),
+            attributes: vec![timed_attr("mount", &now, serde_json::json!(mount))],
+            relationships: vec![],
+        }],
     }
 }

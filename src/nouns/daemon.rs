@@ -52,6 +52,31 @@ pub enum DaemonAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Install `oclnr autoclean run --gate drift` as a daily launchd
+    /// LaunchAgent (`com.oclnr.dtick`): the full autonomic disk tick —
+    /// baseline sample, SPC drift observe, retention fence, min-stale
+    /// dispatch, receipted execute, ledger + OCEL evidence.
+    InstallDiskTick {
+        /// Hard reclaim cap in GB per run
+        #[arg(long, default_value = "50")]
+        max_reclaim_gb: f64,
+        /// Minimum stale-regenerable bytes for the tick to act (below this
+        /// the tick is a NOOP)
+        #[arg(long, default_value = "5")]
+        min_stale_gb: f64,
+        /// Never touch anything modified within this many hours
+        #[arg(long, default_value = "24")]
+        ignore_recent_hours: u64,
+        /// Hour of day (0-23, local time) to run at
+        #[arg(long, default_value = "4")]
+        hour: u32,
+        /// Minute of hour (0-59) to run at
+        #[arg(long, default_value = "30")]
+        minute: u32,
+        /// Skip the confirmation prompt and load the LaunchAgent immediately
+        #[arg(long)]
+        yes: bool,
+    },
     /// Install `oclnr monitor --watch --reclaim ...` as a long-running
     /// launchd LaunchAgent (`com.oclnr.pressure`): samples free space every
     /// `--interval-secs` and, below `--threshold-gb`, thins local snapshots
@@ -84,6 +109,8 @@ pub enum DaemonAction {
 
 const PLIST_LABEL: &str = "com.oclnr.monitor";
 const AUTOCLEAN_PLIST_LABEL: &str = "com.oclnr.autoclean";
+/// launchd label of the gated disk-tick agent.
+const DISK_TICK_PLIST_LABEL: &str = "com.oclnr.dtick";
 /// launchd label of the pressure-reclaim monitor.
 pub const PRESSURE_PLIST_LABEL: &str = "com.oclnr.pressure";
 
@@ -205,6 +232,13 @@ pub(crate) fn plist_path() -> PathBuf {
         .join(format!("{}.plist", PLIST_LABEL))
 }
 
+pub(crate) fn disk_tick_plist_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("Library/LaunchAgents")
+        .join(format!("{}.plist", DISK_TICK_PLIST_LABEL))
+}
+
 pub(crate) fn autoclean_plist_path() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
@@ -221,6 +255,97 @@ fn ensure_plist_dir(plist: &std::path::Path) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("plist path has no parent: {}", plist.display()))?;
     std::fs::create_dir_all(dir)?;
     Ok(())
+}
+
+/// Generates the disk-tick plist for an explicit binary path (used by
+/// preflight tests against the binary under test). Daily
+/// `StartCalendarInterval`, argv carries the full gate configuration.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::nouns::daemon::generate_disk_tick_plist_for;
+///
+/// let plist = generate_disk_tick_plist_for(
+///     "/usr/local/bin/oclnr", 50.0, 5.0, 24, 4, 30,
+/// );
+///
+/// // Positive: label, gated argv, schedule, log location.
+/// assert!(plist.contains("<string>com.oclnr.dtick</string>"));
+/// assert!(plist.contains("<string>--gate</string>\n        <string>drift</string>"));
+/// assert!(plist.contains("<string>--min-stale-gb</string>\n        <string>5</string>"));
+/// assert!(plist.contains("<string>--exclude-live-cwds</string>"));
+/// assert!(plist.contains("<string>--yes</string>"));
+/// assert!(plist.contains("StartCalendarInterval"));
+/// assert!(plist.contains("<integer>4</integer>"));
+/// assert!(plist.contains("<integer>30</integer>"));
+/// assert!(plist.contains("Library/Logs/oclnr/dtick-launchd.log"));
+///
+/// // Negative: not the pressure monitor's shape.
+/// assert!(!plist.contains("StartInterval"));
+/// assert!(!plist.contains("--reclaim"));
+///
+/// // Refusal: the gate value is never anything but the registered gate.
+/// assert!(!plist.contains("--gate nonsense"));
+/// ```
+pub fn generate_disk_tick_plist_for(
+    binary: &str,
+    max_reclaim_gb: f64,
+    min_stale_gb: f64,
+    ignore_recent_hours: u64,
+    hour: u32,
+    minute: u32,
+) -> String {
+    let log_dir = launchd_log_dir();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{binary}</string>
+        <string>autoclean</string>
+        <string>run</string>
+        <string>--gate</string>
+        <string>drift</string>
+        <string>--min-stale-gb</string>
+        <string>{min_stale_gb}</string>
+        <string>--max-reclaim-gb</string>
+        <string>{max_reclaim_gb}</string>
+        <string>--ignore-recent-hours</string>
+        <string>{ignore_recent_hours}</string>
+        <string>--exclude-live-cwds</string>
+        <string>--yes</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>{hour}</integer>
+        <key>Minute</key>
+        <integer>{minute}</integer>
+    </dict>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>{log_dir}/dtick-launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>{log_dir}/dtick-launchd.err</string>
+</dict>
+</plist>
+"#,
+        label = DISK_TICK_PLIST_LABEL,
+        binary = binary,
+        log_dir = log_dir.display(),
+        max_reclaim_gb = max_reclaim_gb,
+        min_stale_gb = min_stale_gb,
+        ignore_recent_hours = ignore_recent_hours,
+        hour = hour,
+        minute = minute
+    )
 }
 
 /// Generates the autoclean plist. Uses `StartCalendarInterval` (a fixed
@@ -596,6 +721,70 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        DaemonAction::InstallDiskTick {
+            max_reclaim_gb,
+            min_stale_gb,
+            ignore_recent_hours,
+            hour,
+            minute,
+            yes,
+        } => {
+            let plist = disk_tick_plist_path();
+            ensure_plist_dir(&plist)?;
+            std::fs::create_dir_all(launchd_log_dir())?;
+            let contents = generate_disk_tick_plist_for(
+                &oclnr_binary_path(),
+                max_reclaim_gb,
+                min_stale_gb,
+                ignore_recent_hours,
+                hour,
+                minute,
+            );
+            install_and_preflight("daemon install-disk-tick", &contents)?;
+            std::fs::write(&plist, &contents)?;
+            println!("Wrote plist: {}", plist.display());
+
+            println!("--- plist content ---");
+            println!("{}", contents);
+            println!("----------------------");
+
+            // The gated tick deletes unattended daily (min-stale floor,
+            // retention fence, cap) — explicit confirmation before
+            // registering it, same as every other installer here.
+            let proceed = yes
+                || Confirm::new()
+                    .with_prompt(format!(
+                        "Load LaunchAgent '{}' now via `launchctl load -w`? This will run `autoclean run --gate drift` daily at {:02}:{:02} and CAN DELETE FILES (non-target items capped at {} GB/run, below {} GB stale-regenerable the tick NOOPs; unknown/irreversible items are left in place).",
+                        DISK_TICK_PLIST_LABEL, hour, minute, max_reclaim_gb, min_stale_gb
+                    ))
+                    .default(false)
+                    .interact()
+                    .unwrap_or(false);
+
+            if !proceed {
+                println!("Skipped launchctl load (pass --yes to load immediately).");
+                println!("Run manually: launchctl load -w {}", plist.display());
+                return Ok(());
+            }
+
+            match crate::integration::daemon_binary::reload_agent(DISK_TICK_PLIST_LABEL, &plist) {
+                Ok(program) => {
+                    println!(
+                        "Loaded: {} (daily at {:02}:{:02}, cap: {} GB, min-stale: {} GB, ignore-recent: {}h)",
+                        DISK_TICK_PLIST_LABEL, hour, minute, max_reclaim_gb, min_stale_gb,
+                        ignore_recent_hours
+                    );
+                    println!("Verified running program: {program}");
+                }
+                Err(e) => {
+                    anyhow::bail!(
+                        "plist written to {} but the agent was NOT (re)loaded: {e}",
+                        plist.display()
+                    );
+                }
+            }
+            Ok(())
+        }
         DaemonAction::InstallPressureMonitor { threshold_gb, interval_secs, reclaim, yes } => {
             let plist = pressure_plist_path();
             let log_dir = launchd_log_dir();
@@ -814,7 +1003,7 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
                             s.last_outcome.map(|o| o.to_string()).unwrap_or_else(|| "?".into())
                         );
                         if let Some(freed) = &s.last_freed {
-                            println!("  last measured reclaim: {freed}");
+                            println!(" last measured reclaim: {freed}");
                         }
                         if s.consecutive_failures >= 2 {
                             eprintln!(

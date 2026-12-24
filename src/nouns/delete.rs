@@ -89,6 +89,19 @@ fn reversibility_tag(reversibility: Reversibility) -> &'static str {
     }
 }
 
+/// Live-line tag for the retention class, in the same operator-posture as
+/// [`reversibility_tag`]: `StaleRegenerable` is silent (the only class the
+/// tick may delete), every fenced class announces itself on the dry-run
+/// preview, the progress message, and the receipt.
+fn retention_tag(retention_class: crate::domain::retention::RetentionClass) -> &'static str {
+    match retention_class {
+        crate::domain::retention::RetentionClass::StaleRegenerable => "",
+        crate::domain::retention::RetentionClass::FreshKeep => "[FRESH-KEEP] ",
+        crate::domain::retention::RetentionClass::HumanDecision => "[HUMAN-DECISION] ",
+        crate::domain::retention::RetentionClass::ProtectedNever => "[PROTECTED-NEVER] ",
+    }
+}
+
 pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
     match action {
         DeleteAction::Execute {
@@ -168,11 +181,12 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                         non_reversible += 1;
                     }
                     println!(
-                        "    - {}{} ({}) [{}]",
+                        "    - {}{} ({}) [{}/{}]",
                         reversibility_tag(item.reversibility),
                         item.path.display(),
                         human_bytes(item.bytes),
-                        item.reversibility.label()
+                        item.reversibility.label(),
+                        item.retention_class.label()
                     );
                 }
                 println!("  Total (planned): {}", human_bytes(total_bytes));
@@ -237,8 +251,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                          item's deletion rather than independently"
                             .to_string(),
                     ),
-                    blake3_hash: None,
+                    sha512_hash: None,
                     bytes_freed: 0,
+                    retention_class: item.retention_class,
                     reversibility: item.reversibility,
                 })
                 .collect();
@@ -290,8 +305,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                     .par_iter()
                     .map(|item| {
                         pb.set_message(format!(
-                            "{}Deleting {} ...",
+                            "{}{}Deleting {} ...",
                             reversibility_tag(item.reversibility),
+                            retention_tag(item.retention_class),
                             item.path.display()
                         ));
                         // Bytes already reported to `pb` for *this* item via a
@@ -321,9 +337,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                 } else {
                                     None
                                 },
-                                blake3_hash: None,
+                                sha512_hash: None,
                                 bytes_freed,
-                                reversibility: item.reversibility,
+                                retention_class: item.retention_class, reversibility: item.reversibility,
                             }
                         } else {
                             // Delegate all filesystem mutations to the integration layer.
@@ -337,7 +353,7 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                     // receipt's evidentiary value depends on knowing why
                                     // a hash is missing.
                                     // Refuse a swapped-in symlink BEFORE ever reading/hashing
-                                    // its content — generate_manifest opens and BLAKE3-hashes
+                                    // its content — generate_manifest opens and SHA-512-hashes
                                     // whatever the path resolves to, so this check must run
                                     // first or a symlink planted after plan approval (e.g.
                                     // pointing at ~/.ssh/id_rsa) gets its target's content
@@ -375,9 +391,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                             path: item.path.clone(),
                                             status: DeletionStatus::Deleted,
                                             error: hash_err,
-                                            blake3_hash: hash,
+                                            sha512_hash: hash,
                                             bytes_freed: measured_bytes,
-                                            reversibility: item.reversibility,
+                                            retention_class: item.retention_class, reversibility: item.reversibility,
                                         },
                                         Err(e) => DeletionResult {
                                             path: item.path.clone(),
@@ -386,9 +402,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                                 Some(he) => format!("{}; {}", he, e),
                                                 None => e.to_string(),
                                             }),
-                                            blake3_hash: hash,
+                                            sha512_hash: hash,
                                             bytes_freed: 0,
-                                            reversibility: item.reversibility,
+                                            retention_class: item.retention_class, reversibility: item.reversibility,
                                         },
                                     }
                                 }
@@ -431,9 +447,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                                 path: item.path.clone(),
                                                 status: DeletionStatus::Refused,
                                                 error: Some(reason),
-                                                blake3_hash: None,
+                                                sha512_hash: None,
                                                 bytes_freed: 0,
-                                                reversibility: item.reversibility,
+                                                retention_class: item.retention_class, reversibility: item.reversibility,
                                             }
                                         } else {
                                             let dir_result = delete_dir_all_with_progress(
@@ -449,9 +465,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                                     path: item.path.clone(),
                                                     status: DeletionStatus::Deleted,
                                                     error: None,
-                                                    blake3_hash: None,
+                                                    sha512_hash: None,
                                                     bytes_freed: item_bytes_reported.get(),
-                                                    reversibility: item.reversibility,
+                                                    retention_class: item.retention_class, reversibility: item.reversibility,
                                                 },
                                                 Err(e) => DeletionResult {
                                                     path: item.path.clone(),
@@ -461,9 +477,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                                         e,
                                                         human_bytes(item_bytes_reported.get())
                                                     )),
-                                                    blake3_hash: None,
+                                                    sha512_hash: None,
                                                     bytes_freed: item_bytes_reported.get(),
-                                                    reversibility: item.reversibility,
+                                                    retention_class: item.retention_class, reversibility: item.reversibility,
                                                 },
                                             }
                                         }
@@ -493,7 +509,7 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                             path: item.path.clone(),
                                             status: DeletionStatus::Deleted,
                                             error: None,
-                                            blake3_hash: None,
+                                            sha512_hash: None,
                                             // Measured, not planned: `reported` is the
                                             // real sum of per-file sizes the
                                             // `delete_dir_all_with_progress` callback
@@ -501,7 +517,7 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                             // directory's contents, not the stale
                                             // `item.bytes` recorded at plan-build time.
                                             bytes_freed: item_bytes_reported.get(),
-                                            reversibility: item.reversibility,
+                                            retention_class: item.retention_class, reversibility: item.reversibility,
                                         },
                                         Err(e) => {
                                             // `remove_dir_all`/`force_remove_dir_all` abort on
@@ -523,9 +539,9 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                                                 e,
                                                 human_bytes(item_bytes_reported.get())
                                             )),
-                                            blake3_hash: None,
+                                            sha512_hash: None,
                                             bytes_freed: item_bytes_reported.get(),
-                                            reversibility: item.reversibility,
+                                            retention_class: item.retention_class, reversibility: item.reversibility,
                                             }
                                         }
                                     }
@@ -658,6 +674,7 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
             let mut bytes_freed_total: u64 = 0;
             let mut failures = Vec::new();
             let mut non_reversible_deleted = 0usize;
+            let mut fenced_retention_deleted = 0usize;
 
             for r in &receipt.execution_record.results {
                 bytes_freed_total += r.bytes_freed;
@@ -665,6 +682,11 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                     && r.reversibility != Reversibility::Reversible
                 {
                     non_reversible_deleted += 1;
+                }
+                if r.status == DeletionStatus::Deleted
+                    && r.retention_class.requires_acknowledgement()
+                {
+                    fenced_retention_deleted += 1;
                 }
                 match r.status {
                     DeletionStatus::Deleted => deleted_count += 1,
@@ -692,6 +714,12 @@ pub fn handle(action: DeleteAction) -> anyhow::Result<()> {
                 println!(
                     "  Deleted with non-Reversible classification: {} (see `reversibility` field in the receipt)",
                     non_reversible_deleted
+                );
+            }
+            if fenced_retention_deleted > 0 {
+                println!(
+                    "  Deleted with human-decision/protected-never retention: {} (see `retention_class` field in the receipt)",
+                    fenced_retention_deleted
                 );
             }
             // Measured, not planned: each result's `bytes_freed` is now the

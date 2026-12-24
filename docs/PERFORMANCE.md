@@ -1,7 +1,7 @@
 # PERFORMANCE
 
 Measured performance notes for `oclnr` scan, plan and delete on one machine (16 logical CPUs,
-APFS, ~4.8M files under `/Users/sac`). **Last Updated:** 2026-09-28. Every number is wall clock
+APFS, ~4.8M files under `/Users/example`). **Last Updated:** 2026-09-28. Every number is wall clock
 from a release build; treat differences under ~3 s as noise. Read this before adding
 concurrency: two of the four experiments below made things slower.
 

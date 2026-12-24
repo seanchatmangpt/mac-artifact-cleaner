@@ -48,7 +48,7 @@ impl OsxClnrMcpServer {
 
     /// List available tools
     ///
-    /// The surface is 7 resource-grouped tools, each dispatched by an
+    /// The surface is 11 resource-grouped tools, each dispatched by an
     /// `action` enum, rather than one tool per verb. `call_tool` routes
     /// `(name, action)` to the same per-verb handler methods below — this
     /// is a routing-layer consolidation only, no handler logic changed.
@@ -223,7 +223,7 @@ impl OsxClnrMcpServer {
                                  build cache) and requires confirm: true. Passing receipt_file \
                                  writes a plain JSON before/after/reclaimed record — but it is \
                                  not affidavit-sealed the way delete/snapshot receipts are (no \
-                                 BLAKE3 provenance chain), because Docker cleanup has no \
+                                 SHA-512 provenance chain), because Docker cleanup has no \
                                  plan/approval concept to bind a seal to.",
                 "inputSchema": {
                     "type": "object",
@@ -262,6 +262,34 @@ impl OsxClnrMcpServer {
                     },
                     "required": ["check"]
                 }
+            }),
+            json!({
+                "name": "drift",
+                "description": "Free-space drift gate (the disk tick's observe step): `record` samples available bytes on a mount into the append-only series, `check` returns the I-MR + Western Electric verdict as DATA (verdict: in_control | insufficient_series | signal, plus the signal list) — never as an error — and `history` prints the stored series with computed limits.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["record", "check", "history"] },
+                        "workspace": { "type": "string" },
+                        "mount": { "type": "string", "default": "/", "description": "(all actions) Volume mount point." },
+                        "note": { "type": "string", "description": "(record only) Free-form note stored with the sample." },
+                        "limit": { "type": "integer", "description": "(history only) Print only the last N samples." }
+                    },
+                    "required": ["action"]
+                }
+            }),
+            json!({
+                "name": "agents",
+                "description": "Agent session-residue observation: `scan` classifies the known agent roots (antigravity brain/conversations, Claude chat transcripts, ocel-hot) by the dispatch law — stale-regenerable candidates are listed; chat trees are report-only; transcripts are protected-never — and appends a baseline record so growth rates surface on the next scan; `report` is the same table without appending. Observation only: never deletes anything.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "enum": ["report", "scan"] },
+                        "workspace": { "type": "string" },
+                        "json": { "type": "boolean", "default": false, "description": "(scan only) Machine-readable verdict JSON." }
+                    },
+                    "required": ["action"]
+                },
             }),
         ];
 
@@ -351,6 +379,17 @@ impl OsxClnrMcpServer {
                 other => Err(Self::unknown_action(name, other)),
             },
             "doctor" => self.doctor_check(params),
+            "drift" => match Self::require_action(name, &params)? {
+                "record" => self.drift_record(params),
+                "check" => self.drift_check(params),
+                "history" => self.drift_history(params),
+                other => Err(Self::unknown_action(name, other)),
+            },
+            "agents" => match Self::require_action(name, &params)? {
+                "report" => self.agents_report(params),
+                "scan" => self.agents_scan(params),
+                other => Err(Self::unknown_action(name, other)),
+            },
 
             _ => Err(ErrorResponse::new(
                 ErrorCode::MethodNotFound,
@@ -1051,6 +1090,32 @@ impl OsxClnrMcpServer {
             ));
         }
 
+        // Refuse to approve a plan holding any HumanDecision/ProtectedNever
+        // item unless explicitly acknowledged — same law as the
+        // reversibility fence above: `confirm: true` must not be able to
+        // walk a plan full of never-nominate-class residue straight to a
+        // signature. The retention fence-default is ProtectedNever
+        // (domain/retention.rs), so hand-written or old plans whose items
+        // lack a class are fenced, not silently signable.
+        let fenced_paths: Vec<String> = plan
+            .items
+            .iter()
+            .filter(|item| item.retention_class.requires_acknowledgement())
+            .map(|item| format!("{} [{}]", item.path.display(), item.retention_class.label()))
+            .collect();
+        if !fenced_paths.is_empty() && !input.acknowledge_retention {
+            return Err(ErrorResponse::new(
+                ErrorCode::ConfirmationRequired,
+                format!(
+                    "plan contains {} item(s) in human-decision or protected-never retention \
+                     classes; call plan(inspect) to review them, then re-call plan_approve with \
+                     acknowledge_retention: true to proceed. Items: {}",
+                    fenced_paths.len(),
+                    fenced_paths.join(", ")
+                ),
+            ));
+        }
+
         let mut approval = ApprovalMetadata::new(input.approver_name, input.approval_reason);
 
         // Source the real approval secret (env var or machine-local key
@@ -1198,7 +1263,7 @@ impl OsxClnrMcpServer {
                     status,
                     bytes_freed,
                     error,
-                    blake3_hash: None,
+                    sha512_hash: None,
                 }
             })
             .collect();
@@ -1315,7 +1380,7 @@ impl OsxClnrMcpServer {
                     status,
                     bytes_freed: r.bytes_freed,
                     error: r.error.clone(),
-                    blake3_hash: r.blake3_hash.clone(),
+                    sha512_hash: r.sha512_hash.clone(),
                 }
             })
             .collect();
@@ -1434,7 +1499,11 @@ impl OsxClnrMcpServer {
 
         // Drive the CLI's own verifier too (it exercises the identical domain
         // logic via a separate process, so a mismatch here is itself signal).
-        let cli_result = self.runner.receipt_verify(&workspace, Some(&receipt_file))?;
+        let cli_result = self.runner.receipt_verify(
+            &workspace,
+            Some(&receipt_file),
+            input.reconcile_tolerance,
+        )?;
 
         let content = std::fs::read_to_string(&receipt_file)
             .map_err(|e| ErrorResponse::new(ErrorCode::IoError, e.to_string()))?;
@@ -1995,6 +2064,145 @@ impl OsxClnrMcpServer {
         })
         .unwrap())
     }
+
+    /// `drift record`: sample available bytes on a mount into the series.
+    fn drift_record(&self, params: Value) -> Result<Value, ErrorResponse> {
+        let input: DriftInput = serde_json::from_value(params)
+            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let workspace = input.workspace.unwrap_or_else(|| self.default_workspace.clone());
+        let result =
+            self.runner.drift_record(&workspace, input.mount.as_deref(), input.note.as_deref())?;
+        if !result.success() {
+            return Err(result.to_error("oclnr drift record"));
+        }
+        Ok(serde_json::to_value(DriftRecordOutput {
+            state: "DRIFT_RECORD_COMPLETE".to_string(),
+            mount: input.mount.unwrap_or_else(|| "/".to_string()),
+            raw: result.stdout.trim().to_string(),
+            message: "Drift sample recorded (series grows even on NOOP ticks)".to_string(),
+        })
+        .unwrap())
+    }
+
+    /// `drift check`: the SPC verdict as data, never as an error — exit-2
+    /// is a CLI-only convention. Exit 0 means the verdict payload is well
+    /// formed (in-control or insufficient series); the verdict enum names
+    /// the signal case. Exit 2 = a drift signal: parse the signal list from
+    /// stderr (the CLI prints DRIFT SIGNAL + labels there).
+    fn drift_check(&self, params: Value) -> Result<Value, ErrorResponse> {
+        let input: DriftInput = serde_json::from_value(params)
+            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let workspace = input.workspace.unwrap_or_else(|| self.default_workspace.clone());
+        let result = self.runner.drift_check(&workspace, input.mount.as_deref())?;
+        if result.status == 2 {
+            // Signals as data: split the Display line from stderr — one
+            // line shaped "drift signal(s): <label> at sample N (<detail>);
+            // ... (Western Electric run rules over I-MR limits)".
+            let line = result
+                .stderr
+                .lines()
+                .find(|l| l.starts_with("drift signal(s): "))
+                .unwrap_or_default();
+            let body = line
+                .strip_prefix("drift signal(s): ")
+                .map(|b| {
+                    b.strip_suffix(" (Western Electric run rules over I-MR limits)").unwrap_or(b)
+                })
+                .unwrap_or_default();
+            let signals: Vec<String> =
+                body.split("; ").map(str::to_string).filter(|x| !x.is_empty()).collect();
+            return Ok(serde_json::to_value(DriftCheckOutput {
+                state: "DRIFT_CHECK_COMPLETE".to_string(),
+                verdict: "signal".to_string(),
+                signals,
+                mount: input.mount.unwrap_or_else(|| "/".to_string()),
+                raw: result.stdout.trim().to_string(),
+            })
+            .unwrap());
+        }
+        if !result.success() {
+            return Err(result.to_error("oclnr drift check"));
+        }
+        let verdict = if result.stdout.contains("in control") {
+            "in_control"
+        } else if result.stdout.contains("needed before run rules") {
+            "insufficient_series"
+        } else {
+            return Err(ErrorResponse::new(
+                ErrorCode::IoError,
+                format!("unrecognized `oclnr drift check` output shape: {}", result.stdout.trim()),
+            ));
+        };
+        Ok(serde_json::to_value(DriftCheckOutput {
+            state: "DRIFT_CHECK_COMPLETE".to_string(),
+            verdict: verdict.into(),
+            signals: Vec::new(),
+            mount: input.mount.unwrap_or_else(|| "/".to_string()),
+            raw: result.stdout.trim().to_string(),
+        })
+        .unwrap())
+    }
+
+    /// `drift history`: the stored series with computed I-MR limits.
+    fn drift_history(&self, params: Value) -> Result<Value, ErrorResponse> {
+        let input: DriftInput = serde_json::from_value(params)
+            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let workspace = input.workspace.unwrap_or_else(|| self.default_workspace.clone());
+        let result = self.runner.drift_history(&workspace, input.mount.as_deref(), input.limit)?;
+        if !result.success() {
+            return Err(result.to_error("oclnr drift history"));
+        }
+        Ok(serde_json::to_value(DriftHistoryOutput {
+            state: "DRIFT_HISTORY_COMPLETE".to_string(),
+            mount: input.mount.unwrap_or_else(|| "/".to_string()),
+            raw: result.stdout.trim().to_string(),
+        })
+        .unwrap())
+    }
+
+    /// `agents report`: the residue table without appending a record.
+    fn agents_report(&self, params: Value) -> Result<Value, ErrorResponse> {
+        let input: AgentsInput = serde_json::from_value(params)
+            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let workspace = input.workspace.unwrap_or_else(|| self.default_workspace.clone());
+        let result = self.runner.agents_report(&workspace)?;
+        if !result.success() {
+            return Err(result.to_error("oclnr agents report"));
+        }
+        Ok(serde_json::to_value(AgentsOutput {
+            state: "AGENTS_REPORT_COMPLETE".to_string(),
+            raw: result.stdout.trim().to_string(),
+            message: "Agent residue report (observation only — never deletes)".to_string(),
+        })
+        .unwrap())
+    }
+
+    /// `agents scan --json`: classification + candidates as data; the scan
+    /// appends the baseline record growth is measured against next time.
+    fn agents_scan(&self, params: Value) -> Result<Value, ErrorResponse> {
+        let input: AgentsInput = serde_json::from_value(params)
+            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let workspace = input.workspace.unwrap_or_else(|| self.default_workspace.clone());
+        let result = self.runner.agents_scan(&workspace, true)?;
+        if !result.success() {
+            return Err(result.to_error("oclnr agents scan"));
+        }
+        // The CLI's --json verdict payload, parsed and passed through.
+        let parsed: Value = serde_json::from_str(result.stdout.trim()).map_err(|e| {
+            ErrorResponse::new(
+                ErrorCode::IoError,
+                format!("failed to parse `oclnr agents scan --json` output: {e}"),
+            )
+        })?;
+        Ok(serde_json::to_value(AgentsOutput {
+            state: "AGENTS_SCAN_COMPLETE".to_string(),
+            raw: parsed.to_string(),
+            message:
+                "Agent residue scan complete (baseline appended; growth rates surface next scan)"
+                    .to_string(),
+        })
+        .unwrap())
+    }
 }
 
 /// Pulls real `artifact_candidate` objects (joined to their `filesystem_object`
@@ -2194,7 +2402,29 @@ mod tests {
     #[test]
     fn test_list_tools() {
         let server = OsxClnrMcpServer::new(PathBuf::from("/tmp")).unwrap();
-        let result = server.list_tools();
-        assert!(result.is_ok());
+        let result = server.list_tools().unwrap();
+        let tools = result["tools"].as_array().expect("tools array present");
+        let names: Vec<&str> =
+            tools.iter().map(|t| t["name"].as_str().expect("tool name str")).collect();
+        // WI 6 additions: drift + agents are pinned by name and their action
+        // enums appear in each tool's JSON schema.
+        assert!(names.contains(&"drift"), "drift tool listed: {names:?}");
+        assert!(names.contains(&"agents"), "agents tool listed: {names:?}");
+        for t in tools {
+            if t["name"] == "drift" {
+                let text = t["inputSchema"].to_string();
+                assert!(
+                    text.contains("record") && text.contains("check") && text.contains("history"),
+                    "drift action enum pin: {text}"
+                );
+            }
+            if t["name"] == "agents" {
+                let text = t["inputSchema"].to_string();
+                assert!(
+                    text.contains("report") && text.contains("scan"),
+                    "agents action enum pin: {text}"
+                );
+            }
+        }
     }
 }

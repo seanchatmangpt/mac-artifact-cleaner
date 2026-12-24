@@ -1,5 +1,5 @@
 //! Deterministic timing bench for the crates the dependabot minor-and-patch
-//! bump (PR #13) moved on osx-clnr's hot paths: `blake3` (receipt/content
+//! bump (PR #13) moved on osx-clnr's hot paths: `sha2` (receipt/content
 //! digests), `serde_json` (receipt + MCP payload encoding) and `toml`
 //! (config/lock parsing).
 //!
@@ -55,18 +55,31 @@ fn report(name: &str, bytes: usize, d: Duration) -> f64 {
 }
 
 #[test]
-fn bench_blake3_digest_throughput() {
+fn bench_sha512_digest_throughput() {
     const LEN: usize = 8 * 1024 * 1024;
     let data = deterministic_bytes(LEN);
-    let (d, sink) = time(|| blake3::hash(&data).as_bytes()[0] as u64);
+    let first_digest_byte = |bytes: &[u8]| {
+        use sha2::Digest;
+        let mut h = sha2::Sha512::new();
+        h.update(bytes);
+        h.finalize()[0] as u64
+    };
+    let (d, sink) = time(|| first_digest_byte(&data));
     // Determinism: the digest of the fixed input is a known constant, so a
     // bump that changes hashing output (not just speed) is refused here.
-    let digest = blake3::hash(&data).to_hex().to_string();
-    assert_eq!(digest.len(), 64);
-    assert_eq!(digest, blake3::hash(&deterministic_bytes(LEN)).to_hex().to_string());
+    use sha2::Digest as _;
+    let digest = {
+        let mut h = sha2::Sha512::new();
+        h.update(&data);
+        hex::encode(h.finalize())
+    };
+    assert_eq!(digest.len(), 128);
+    let mut h2 = sha2::Sha512::new();
+    h2.update(deterministic_bytes(LEN));
+    assert_eq!(digest, hex::encode(h2.finalize()));
     std::hint::black_box(sink);
-    let mib_s = report("blake3_hash_8MiB", LEN, d);
-    assert!(mib_s > 2.0, "blake3 throughput regressed: {mib_s:.2} MiB/s (floor 2)");
+    let mib_s = report("sha512_hash_8MiB", LEN, d);
+    assert!(mib_s > 2.0, "sha512 throughput regressed: {mib_s:.2} MiB/s (floor 2)");
 }
 
 #[test]
@@ -77,7 +90,7 @@ fn bench_serde_json_receipt_roundtrip() {
             serde_json::json!({
                 "path": format!("/work/dev/project-{i}/target/debug/deps/lib{i}.rlib"),
                 "bytes": i * 4096 + 17,
-                "digest": blake3::hash(&i.to_le_bytes()).to_hex().to_string(),
+                "digest": osx_clnr::domain::crypto::hash_bytes(&i.to_le_bytes()),
                 "kind": "RustTarget",
                 "approved": i % 3 == 0,
             })

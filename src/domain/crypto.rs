@@ -1,25 +1,26 @@
-//! Content-addressing helpers: BLAKE3 hashing used to produce
-//! tamper-evident manifests for deletion receipts.
+//! Content-addressing helpers: SHA-512 hashing used to produce
+//! tamper-evident manifests for deletion receipts (the PQC-512 law: SHA2-512
+//! is the quantum-resistant digest family this repo hashes with — same
+//! substrate as the sibling affidavit workspace's CNSA 2.0 suite).
 //!
 //! **Domain purity**: this module only hashes already-read bytes handed to it
 //! by the caller. Reading file contents from disk is the integration layer's
 //! job (`crate::integration::fs::generate_manifest`), which streams the file
 //! and delegates the actual digest computation back to [`hash_bytes`].
 
-use blake3;
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256, Sha512};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Computes the BLAKE3 hex digest of `data`.
+/// Computes the SHA-512 hex digest of `data` (128 hex chars).
 ///
 /// ```
 /// use osx_clnr::domain::crypto::hash_bytes;
 ///
-/// // Positive: hex digest is 32 bytes = 64 hex chars.
+/// // Positive: hex digest is 64 bytes = 128 hex chars.
 /// let digest = hash_bytes(b"hello world");
-/// assert_eq!(digest.len(), 64);
+/// assert_eq!(digest.len(), 128);
 ///
 /// // Negative: different content yields a different digest.
 /// let other = hash_bytes(b"hello there");
@@ -27,11 +28,13 @@ type HmacSha256 = Hmac<Sha256>;
 ///
 /// // Refusal: empty input still hashes deterministically rather than
 /// // panicking or erroring — there is no invalid byte slice.
-/// assert_eq!(hash_bytes(b"").len(), 64);
+/// assert_eq!(hash_bytes(b"").len(), 128);
 /// assert_eq!(hash_bytes(b""), hash_bytes(b""));
 /// ```
 pub fn hash_bytes(data: &[u8]) -> String {
-    blake3::hash(data).to_hex().to_string()
+    let mut hasher = Sha512::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
 }
 
 /// Computes an HMAC-SHA256 over `data`, keyed with `secret`, and returns the

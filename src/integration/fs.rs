@@ -56,7 +56,7 @@ pub(crate) fn agent_debug_log(
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/Users/sac/osx-clnr/.cursor/debug-868d65.log")
+        .open("/Users/example/osx-clnr/.cursor/debug-868d65.log")
     {
         use std::io::Write;
         let _ = writeln!(f, "{payload}");
@@ -286,13 +286,13 @@ pub fn volume_space(path: &Path) -> anyhow::Result<VolumeSpace> {
 
 // ── Content addressing ──────────────────────────────────────────────────────────
 
-/// Computes the BLAKE3 hex digest of a file's contents, streaming it in
+/// Computes the SHA-512 hex digest of a file's contents, streaming it in
 /// 64 KiB chunks so large files don't need to be loaded into memory at once.
 ///
 /// This is the integration layer's responsibility: it performs the file I/O
 /// and delegates the actual digest algorithm to
 /// [`crate::domain::crypto::hash_bytes`] one chunk at a time via a
-/// `blake3::Hasher`.
+/// `sha2::Sha512` streamer.
 ///
 /// ```
 /// use osx_clnr::integration::fs::generate_manifest;
@@ -302,16 +302,18 @@ pub fn volume_space(path: &Path) -> anyhow::Result<VolumeSpace> {
 /// write!(file, "hello world").unwrap();
 ///
 /// let digest = generate_manifest(file.path()).unwrap();
-/// assert_eq!(digest.len(), 64); // BLAKE3 hex digest is 32 bytes = 64 hex chars
+/// assert_eq!(digest.len(), 128); // SHA-512 hex digest is 64 bytes = 128 hex chars
 ///
-/// // Refusal: a missing file yields an I/O error, not a panic.
+/// // Refusal: a missing file yields an IError, not a panic.
 /// assert!(generate_manifest(std::path::Path::new("/nonexistent/file")).is_err());
 /// ```
 pub fn generate_manifest(path: &Path) -> std::io::Result<String> {
     use std::io::Read as _;
 
+    use sha2::Digest as _;
+
     let mut file = std::fs::File::open(path)?;
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = sha2::Sha512::new();
     let mut buffer = [0u8; 65536];
 
     loop {
@@ -322,7 +324,7 @@ pub fn generate_manifest(path: &Path) -> std::io::Result<String> {
         hasher.update(&buffer[..n]);
     }
 
-    Ok(hasher.finalize().to_hex().to_string())
+    Ok(hex::encode(hasher.finalize()))
 }
 
 // ── Size estimation ────────────────────────────────────────────────────────────

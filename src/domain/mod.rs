@@ -1,6 +1,7 @@
 //! Domain logic modules.
 
 pub mod affidavit_integration;
+pub mod agent_residue;
 pub mod artifact;
 pub mod audit;
 pub mod crypto;
@@ -23,7 +24,10 @@ pub mod pressure;
 pub mod r_projection;
 pub mod receipt;
 pub mod redaction;
+pub mod retention;
 pub mod sj_projection;
+pub mod spc;
+pub mod tick;
 pub mod time;
 pub mod tmp_roots;
 pub mod tool_roots;

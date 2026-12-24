@@ -1,5 +1,26 @@
 # Changelog
 
+## 26.12.22
+
+### Added
+- The autonomic disk tick is native oclnr capability (operator plan 2026-12-21; the tick's brains moved from an external Claude cron into the binary, run by launchd with the receipted pipeline as the only actuation path):
+  - `drift {record,check,history}` — the observe step. `drift record` appends a free-space sample (`~/.oclnr/drift/samples.jsonl`, sealed affidavit + R-projection); `drift check` evaluates the series with I-MR limits and Western Electric run rules (min series 8; constant series is in-control by definition), **exit 2 = drift signal** (launchd-gateable; the repo's only `std::process::exit`), exit 0 = clean or insufficient; `drift history` prints the series with computed limits.
+  - `plan build --verify-file-age` (opt-in; forced by the gated tick): file-level age gate — a candidate whose newest file mtime falls inside `--ignore-recent-hours` is dropped with a printed reason, closing the dir-level-age loophole where a 161 GB "stale" plan was all file-level fresh.
+  - Retention taxonomy (`domain/retention.rs`): `RetentionClass` on every `PlanItem`/`DeletionResult` — ProtectedNever fences archives, chat-transcript trees, VM bundles, editor extensions, package stores, live-cwd trees, and `~/fmam` (N09); HumanDecision covers antigravity conversations/brain-fresh; StaleRegenerable reuses the reversibility classifier. CLI and MCP plan approve gain `--acknowledge-retention` / `acknowledge_retention` escape hatch; the tick filters to StaleRegenerable before planning, so it never signs a fenced plan.
+  - `agents {report,scan}` — agent session-residue observation (antigravity brain/conversations, Claude `.claude/projects` transcripts, ocel-hot). Scan appends a growth baseline (`~/.oclnr/agents/scans.jsonl`); stale brain + stale ocel-hot surface as candidates; chat classes never do. Observation only: never deletes.
+  - Gated tick: `autoclean run --gate drift --min-stale-gb N` — records its own baseline sample even on NOOP, escalates on lower-side SPC signals by tightening the cap (`min(cap, overshoot/GiB)`), filters retention-fenced items, NOOPs below the min-stale floor (launchd-safe exit 0), and commits a JSONL ledger line + tick OCEL at every terminal outcome (`~/.oclnr/tick-ledger.jsonl`, standing noop/alive/partial/blocked + escalated flag).
+  - `daemon install-disk-tick` — `com.oclnr.dtick` daily LaunchAgent (default 04:30) running the gated tick; argv preflight-verified against the installing binary (a stale build cannot register a crash-looping agent).
+  - `receipt verify --reconcile-tolerance` (default 0.10): tolerant delta reconciliation — the measured df delta must witness the freed claim or the freed+snapshot-reclaimed claim (snapshot sidecar `<stem>-snapshot-receipt.jsonocel`) within tolerance; only Unexplained fails verify; no sidecars → byte-identical legacy behavior. MCP `receipt(action: verify)` forwards the optional tolerance.
+  - MCP `drift` + `agents` tools (now 11 resource-grouped tools): drift signals surface as DATA (`verdict: in_control | insufficient_series | signal` + signals array), never as MCP errors — exit 2 is a CLI-only convention.
+- Fork C: cancel Claude cron `b379594f` after 7 consecutive green launchd tick runs (operator plan; recorded here when done).
+
+### Changed
+- PQC-512 migration (operator law 2026-12-21: the superseded 256-bit digest is banned everywhere): `affidavit` switched to the sibling `../affidavit` workspace 26.12.8 as a **local path dependency** (not published — "we are not open sourcing our work anymore"), SHA2-512 domain hashing (`Sha512Hash`), SHA-512 chain law; `DeletionResult.blake3_hash` renamed to `DeletionResult.sha512_hash` — old signed plans must be re-approved (HMAC input changed), and licensor revocation seals use the new digest. `clap-noun-verb` pinned `=26.6.2` (the sibling workspace's diag.rs matches its non_exhaustive NounVerbError without a wildcard; 26.7 added enum variants).
+
+### Fixed
+- `plan build --ignore-recent-hours` now means what it says at file level; the age walk skips Github-kind items (they carry bytes: 0 and no on-disk tree).
+- Nomination wall: every unattended `autoclean run` (builds-only, pressure, tick, plain daily) defers protected-never / human-decision items at nomination — named with their retention classes — instead of burning the whole run at the approve-time fence. Witnessed live 2026-12-22: a rust `target/` nested inside an archive tree was nominated by builds-only shape-matching and correctly refused at approve (fail-safe, nothing deleted); the wall now drops it before approval so the run completes, and gated runs credit the deferral to `deferred_items` in the tick ledger.
+
 ## 26.10.22
 
 ### Fixed

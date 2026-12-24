@@ -52,6 +52,7 @@ fn write_nested_plan(root: &std::path::Path, plan_path: &std::path::Path) {
             reason: "parent".to_string(),
             bytes: 0,
             reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: child.clone(),
@@ -59,6 +60,7 @@ fn write_nested_plan(root: &std::path::Path, plan_path: &std::path::Path) {
             reason: "nested child, also independently planned".to_string(),
             bytes: 0,
             reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
         },
     ];
 

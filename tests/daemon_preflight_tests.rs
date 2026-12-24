@@ -31,6 +31,16 @@ fn this_build_accepts_its_own_autoclean_and_monitor_plists() {
     }
 }
 
+/// The gated disk-tick plist passes preflight with zero refusals — the argv
+/// its own binary accepts (`--gate`/`--min-stale-gb` are registered on
+/// `autoclean run`, so install-disk-tick cannot register a crash-looping
+/// job).
+#[test]
+fn this_build_accepts_its_own_disk_tick_plist() {
+    let plist = osx_clnr::nouns::daemon::generate_disk_tick_plist_for(&bin(), 50.0, 5.0, 24, 4, 30);
+    assert_eq!(preflight_plist(&plist).unwrap(), Vec::<String>::new(), "{plist}");
+}
+
 /// Falsifier against a real historical build: set `OCLNR_STALE_BINARY` to an
 /// oclnr binary that predates `monitor --reclaim` (on the machine this was
 /// written on: `~/.local/bin/oclnr.bak-20260919-99bf1494`, the build that

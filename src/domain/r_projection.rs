@@ -233,7 +233,7 @@ fn assemble(
 ///     work_order_id: "oclnr-plan:p1".into(),
 /// };
 /// let item = |status| DeletionResult { path: "/p/target".into(), status, error: None,
-///     blake3_hash: None, bytes_freed: 10, reversibility: Default::default() };
+///     sha512_hash: None, bytes_freed: 10, reversibility: Default::default(), retention_class: Default::default() };
 ///
 /// // Positive: all deleted → ALIVE, consequence names the reclaim.
 /// let r = project_deletion(&DeletionReceipt::new(0, 1, 2, vec![item(DeletionStatus::Deleted)], Some(0), Some(10)), &ctx);
@@ -358,6 +358,64 @@ pub fn project_snapshot_thin(receipt: &SnapshotThinReceipt, ctx: &ProjectionCont
         format!("oclnr snapshot thin {}", receipt.volume),
         effects,
         format!("thinned={}", receipt.snapshots_thinned.len()),
+        standing,
+    )
+}
+
+/// Projects a recorded drift sample (the `drift record` noun) into an
+/// `R = receipt(A)` projection. A drift record is an *observation* (one
+/// append to the free-space series — zero deletion, zero actuation), so the
+/// standing is `ALIVE` exactly when the recording command exited 0 and the
+/// consequence states what was observed, never a reclaim claim.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::r_projection::{project_drift, ProjectionContext};
+/// use osx_clnr::domain::spc::DriftSample;
+///
+/// let ctx = ProjectionContext {
+///     repo: "/src/osx-clnr".into(), build_sha: "e".repeat(40), build_dirty: false,
+///     actor: "oclnr-cli".into(), grant: "oclnr-drift:record".into(),
+///     cmd: "oclnr drift record".into(), cwd: "/".into(), exit: 0,
+///     native_sha256: "f".repeat(64), native_path: "/h/1720...-drift-record.jsonocel".into(),
+///     work_order_id: "oclnr-drift:/".into(),
+/// };
+/// let bytes = 172u64 * 1024 * 1024 * 1024;
+/// let sample = DriftSample {
+///     ts_unix: 1_766_000_000, available_bytes: bytes,
+///     total_bytes: None, mount: "/".into(), note: None,
+/// };
+///
+/// // Positive: a clean observation → ALIVE, consequence names the sample.
+/// let r = project_drift(&sample, &ctx);
+/// assert_eq!(r.standing.value, "ALIVE");
+/// assert!(r.consequence.remote_effects[0].contains(&bytes.to_string()));
+/// assert_eq!(r.work_order_id, "oclnr-drift:/");
+///
+/// // Negative: the consequence is an observation statement, never a
+/// // deletion/reclaim claim.
+/// assert!(!r.consequence.remote_effects[0].to_lowercase().contains("delet"));
+///
+/// // Refusal: nonzero exit → BLOCKED, never ALIVE for a failed recording.
+/// let failed = ProjectionContext { exit: 1, ..ctx.clone() };
+/// assert!(project_drift(&sample, &failed).standing.value.starts_with("BLOCKED"));
+/// ```
+pub fn project_drift(
+    sample: &crate::domain::spc::DriftSample,
+    ctx: &ProjectionContext,
+) -> RReceipt {
+    let effects = vec![format!(
+        "free-space series {}: recorded {} bytes available at ts {} (observation only)",
+        sample.mount, sample.available_bytes, sample.ts_unix
+    )];
+    let standing =
+        if ctx.exit == 0 { ("ALIVE", None) } else { ("BLOCKED:nonzero-exit", Some("mu_unlawful")) };
+    assemble(
+        ctx,
+        format!("oclnr drift record {}", sample.mount),
+        effects,
+        format!("recorded sample, available={}", sample.available_bytes),
         standing,
     )
 }

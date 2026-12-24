@@ -29,6 +29,7 @@ pub fn handle() -> anyhow::Result<()> {
         include_global_caches: false,
         verbose: false,
         redact: false,
+        verify_file_age: false,
     })?;
 
     // Read plan to show count

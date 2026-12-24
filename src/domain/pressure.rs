@@ -245,6 +245,7 @@ fn touches_live_cwd(candidate: &Path, cwds: &[PathBuf]) -> bool {
 ///     reason: "rust target".into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let items = vec![item("/d/app/target"), item("/d/app2/target"), item("/d/web/node_modules")];
 ///
@@ -365,6 +366,7 @@ fn is_fanout_lease_leaf(leaf: &str) -> bool {
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 ///
 /// assert!(is_fanout_lease_item(&item("/d/app/target-m10", "rust lane target root (fan-out lease)")));
@@ -397,6 +399,7 @@ pub fn is_fanout_lease_item(item: &PlanItem) -> bool {
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let (kept, dropped) = retain_regenerable_build_dirs(vec![
 ///     item("/d/app/target", "rust target"),
@@ -435,6 +438,7 @@ pub fn retain_regenerable_build_dirs(items: Vec<PlanItem>) -> (Vec<PlanItem>, Ve
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let tmp_item = item("/private/tmp/pl-b12", TMP_BUILD_REASON);
 ///
@@ -480,6 +484,7 @@ pub fn retain_regenerable_build_dirs_with_tmp(
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 ///
 /// // Positive: cargo output, including named target profiles.
@@ -523,6 +528,7 @@ pub fn is_rust_target_item(item: &PlanItem) -> bool {
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let items = vec![
 ///     item("/d/app/target", "rust target"),
@@ -576,6 +582,7 @@ pub fn reclaim_rust_targets(
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let excluded = vec![
 ///     item("/d/app/target-m10", "rust lane target root (fan-out lease)"),
@@ -631,6 +638,7 @@ pub fn restore_unbusy_fanout_leases(
 ///     reason: r.into(),
 ///     bytes: 1,
 ///     reversibility: rev,
+///     retention_class: Default::default(),
 /// };
 /// let (admitted, deferred) = split_unattended_items(vec![
 ///     item("/tmp/probe/target", PlanItemKind::Dir, "rust target", Reversibility::Reversible),
@@ -690,6 +698,7 @@ pub fn split_unattended_items(items: Vec<PlanItem>) -> (Vec<PlanItem>, Vec<PlanI
 ///     reason: "rust target".into(),
 ///     bytes: 1,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// let now = 100_000;
 /// let items = vec![item("/old"), item("/fresh"), item("/unknown")];

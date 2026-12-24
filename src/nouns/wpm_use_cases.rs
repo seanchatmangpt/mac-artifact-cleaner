@@ -109,7 +109,7 @@ pub fn print_use_case_instructions(action: &UseCaseAction) {
         UseCaseAction::AdversarialAudit => {
             println!("Use Case 11: Adversarial Audit Defense");
             println!("Command: oclnr wpm audit --log <log.jsonocel>");
-            println!("Analysis: Provide the log and the receipt blake3 hashes as unforgeable proof that deletion transitions fired correctly according to the formal schema.");
+            println!("Analysis: Provide the log and the receipt sha512 hashes as unforgeable proof that deletion transitions fired correctly according to the formal schema.");
         }
         UseCaseAction::CleanRuleViolation => {
             println!("Use Case 12: The \"Clean\" Rule Violation");

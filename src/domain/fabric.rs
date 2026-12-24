@@ -38,7 +38,7 @@
 //!         path: PathBuf::from("/Users/john/osx-clnr/target"),
 //!         status: DeletionStatus::Deleted,
 //!         error: None,
-//!         blake3_hash: None,
+//!         sha512_hash: None,
 //!         bytes_freed: 200,
 //!     }],
 //!     Some(1_000_000_000),

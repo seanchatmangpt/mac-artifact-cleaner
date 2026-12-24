@@ -9,7 +9,7 @@
 //! # What is measured
 //!
 //! A duplicate group is a set of regular files with identical content
-//! (same size, same BLAKE3 hash) on the same volume (`st_dev`) — APFS clones
+//! (same size, same SHA-512 hash) on the same volume (`st_dev`) — APFS clones
 //! cannot cross volumes. Replacing every member except one *keeper* with an
 //! APFS clone of the keeper would free each non-keeper's **private**
 //! (unshared) bytes. Files that already share extents (e.g. made with
@@ -65,7 +65,7 @@ pub struct DupFile {
     pub private_size: Option<u64>,
     /// Volume device id (`st_dev`).
     pub dev: u64,
-    /// Hex content hash (BLAKE3).
+    /// Hex content hash (SHA-512).
     pub hash: String,
 }
 

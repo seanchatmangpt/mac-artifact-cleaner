@@ -68,7 +68,7 @@ pub struct DeletionResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub blake3_hash: Option<String>,
+    pub sha512_hash: Option<String>,
 }
 
 /// Safety checks result
@@ -334,6 +334,14 @@ pub struct PlanApproveInput {
     /// with the exact same single `confirm: true` flag as Reversible ones.
     #[serde(default)]
     pub acknowledge_unknown_reversibility: bool,
+    /// Required (in addition to `confirm`) when the plan contains any item
+    /// classified `HumanDecision` or `ProtectedNever` retention. Without
+    /// this, `plan_approve` refuses — same law as the reversibility fence:
+    /// the retention fence-default is `ProtectedNever`
+    /// (`domain/retention.rs`), so unclassified items are fenced, not
+    /// silently signable.
+    #[serde(default)]
+    pub acknowledge_retention: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -444,10 +452,37 @@ pub struct DeleteExecuteOutput {
 }
 
 // ============================================================================
+// DRIFT + AGENTS (WI 6)
+// ============================================================================
+
+/// `drift` tool input: `record` samples the mount, `check` evaluates the
+/// series, `history` prints it. Signals surface as data (never as errors).
+#[derive(Debug, Clone, Deserialize)]
+pub struct DriftInput {
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub mount: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `agents` tool input: residue scan/report over the known agent roots.
+#[derive(Deserialize)]
+pub struct AgentsInput {
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub json: bool,
+}
+
+// ============================================================================
 // RECEIPT
 // ============================================================================
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 pub struct ReceiptVerifyInput {
     #[serde(default)]
     pub workspace: Option<PathBuf>,
@@ -460,6 +495,12 @@ pub struct ReceiptVerifyInput {
     pub seal: bool,
     #[serde(default)]
     pub confirm: bool,
+    /// Tolerant delta reconciliation (Fork B): when a snapshot sidecar
+    /// exists beside the receipt tool call, the df delta must witness the
+    /// freed or freed+snapshot claim within this tolerance. None -> CLI
+    /// default 0.10.
+    #[serde(default)]
+    pub reconcile_tolerance: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -736,6 +777,41 @@ pub struct DoctorCheckInput {
 pub struct DoctorCheckOutput {
     pub state: String,
     pub check: String,
+    pub raw: String,
+    pub message: String,
+}
+
+// DRIFT + AGENTS (WI 6)
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftRecordOutput {
+    pub state: String,
+    pub mount: String,
+    pub raw: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftCheckOutput {
+    pub state: String,
+    /// "in_control" | "insufficient_series" | "signal" — signals surface as
+    /// data, never as an MCP error; exit-2 is a CLI-only convention.
+    pub verdict: String,
+    pub signals: Vec<String>,
+    pub mount: String,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftHistoryOutput {
+    pub state: String,
+    pub mount: String,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentsOutput {
+    pub state: String,
     pub raw: String,
     pub message: String,
 }

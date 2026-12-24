@@ -15,7 +15,7 @@
 //! # Features
 //!
 //! - Spawns oclnr as subprocess
-//! - Implements 7 resource-grouped MCP tools (each dispatched by an `action`
+//! - Implements 11 resource-grouped MCP tools (each dispatched by an `action`
 //!   parameter) for the complete cleanup workflow
 //! - State machine enforcement (UNSTARTED → AUDIT_COMPLETE → PLAN_READY → etc.)
 //! - Plan approval gates with HMAC-SHA256 signature verification

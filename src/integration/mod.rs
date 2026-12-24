@@ -1,5 +1,6 @@
 //! Integration modules.
 
+pub mod agent_residue;
 pub mod backup;
 pub mod brew;
 pub mod config;
@@ -7,6 +8,7 @@ pub mod daemon_binary;
 pub mod dedupe;
 pub mod docker;
 pub mod doctor;
+pub mod drift_store;
 pub mod fs;
 pub mod git_health;
 pub mod git_tracked;
@@ -19,6 +21,7 @@ pub mod pressure;
 pub mod progress;
 pub mod r_projection;
 pub mod scan_cache;
+pub mod tick_store;
 pub mod tmp_roots;
 pub mod tmutil;
 pub mod toolchain;

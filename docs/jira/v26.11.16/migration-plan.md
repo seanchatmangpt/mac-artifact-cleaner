@@ -3,7 +3,7 @@
 Standing: UNVERIFIED
 
 ## Identity
-- Path: /Users/sac/osx-clnr
+- Path: /Users/example/osx-clnr
 - Remote: https://github.com/seanchatmangpt/mac-artifact-cleaner.git (origin/main)
 - Branch: main@24cbeaf; last commit 2026-10-22; 154 commits; 1375 MB
 - Languages/build: Rust (Cargo.toml, build.rs), Justfile canonical; CLAUDE.md + AGENTS.md
@@ -39,7 +39,7 @@ regenerable.
 
 ## Recommended action
 COMMIT-PUSH
-1. `cd /Users/sac/osx-clnr && git diff --stat` — review the 13-file WIP.
+1. `cd /Users/example/osx-clnr && git diff --stat` — review the 13-file WIP.
 2. `git checkout -b wip/migration-2026-11 && git add -A && git commit -m "wip: pre-migration"`
 3. `git push -u origin wip/migration-2026-11`
 4. `git push origin --all` — pushes all 16 local branches (DECISION: prune worktree-agent-*
@@ -59,4 +59,4 @@ COMMIT-PUSH
 
 ## See Also
 - ../v26.9.19/ and ../v26.9.11/
-- /Users/sac/docs/jira/v26.11.16/README.md (master index)
+- /Users/example/docs/jira/v26.11.16/README.md (master index)

@@ -84,6 +84,12 @@ pub struct PlanItem {
     /// loadable without silently upgrading their items to "reversible".
     #[serde(default)]
     pub reversibility: Reversibility,
+    /// Retention classification (see [`crate::domain::retention`]). The
+    /// fence default [`crate::domain::retention::RetentionClass::ProtectedNever`]
+    /// keeps plans written before this field existed loadable WITHOUT
+    /// silently upgrading their items to a tick-deletable class.
+    #[serde(default)]
+    pub retention_class: crate::domain::retention::RetentionClass,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +123,7 @@ impl DeletionPlan {
     ///     reason: "rust target".to_string(),
     ///     bytes: 0,
     ///     reversibility: Reversibility::Unknown,
+    ///     retention_class: Default::default(),
     /// }];
     /// let plan = DeletionPlan::new(
     ///     vec![PathBuf::from("/Users/user")],
@@ -171,6 +178,7 @@ impl DeletionPlan {
     ///         reason: "rust target".to_string(),
     ///         bytes: 0,
     ///         reversibility: Reversibility::Unknown,
+    ///         retention_class: Default::default(),
     ///     }],
     ///     vec![],
     /// );
@@ -186,6 +194,7 @@ impl DeletionPlan {
     ///     reason: "injected".to_string(),
     ///     bytes: 0,
     ///     reversibility: Reversibility::Unknown,
+    ///     retention_class: Default::default(),
     /// });
     /// assert_ne!(plan.content_hash(), tampered.content_hash());
     /// ```
@@ -219,6 +228,7 @@ impl DeletionPlan {
     ///         reason: "rust target".to_string(),
     ///         bytes: 0,
     ///         reversibility: Reversibility::Unknown,
+    ///         retention_class: Default::default(),
     ///     }],
     ///     vec![],
     /// );
@@ -257,7 +267,7 @@ impl DeletionPlan {
     /// `secret`.
     ///
     /// The plain `plan_hash` comparison alone is *not* a security boundary —
-    /// it is a BLAKE3 hash with no secret, so anyone who can write to the
+    /// it is an unkeyed digest with no secret, so anyone who can write to the
     /// plan file can recompute it offline and forge an "approval" block
     /// without ever calling `plan_approve`. The `hmac_signature` check is
     /// what actually requires possession of `secret` (sourced from an
@@ -283,6 +293,7 @@ impl DeletionPlan {
     ///         reason: "rust target".to_string(),
     ///         bytes: 0,
     ///         reversibility: Reversibility::Unknown,
+    ///         retention_class: Default::default(),
     ///     }],
     ///     vec![],
     /// );
@@ -368,6 +379,7 @@ impl DeletionPlan {
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     },
 ///     PlanItem {
 ///         path: PathBuf::from("/Users/user/dev/project/src/main.rs"),
@@ -375,6 +387,7 @@ impl DeletionPlan {
 ///         reason: "source file".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     },
 ///     PlanItem {
 ///         path: PathBuf::from("/private/tmp/pl-b12"),
@@ -382,6 +395,7 @@ impl DeletionPlan {
 ///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     },
 /// ];
 /// let tool_roots = vec![
@@ -474,6 +488,7 @@ pub fn extract_exclusion_candidates(plan: &DeletionPlan) -> Vec<Candidate> {
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     },
 ///     PlanItem {
 ///         path: PathBuf::from("/Users/user/dev/project/target/debug"),
@@ -481,6 +496,7 @@ pub fn extract_exclusion_candidates(plan: &DeletionPlan) -> Vec<Candidate> {
 ///         reason: "nested build output".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     },
 ///     PlanItem {
 ///         path: PathBuf::from("/Users/user/dev/other/node_modules"),
@@ -488,6 +504,7 @@ pub fn extract_exclusion_candidates(plan: &DeletionPlan) -> Vec<Candidate> {
 ///         reason: "node_modules".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     },
 /// ];
 ///

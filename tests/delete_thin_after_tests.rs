@@ -35,6 +35,7 @@ fn write_plan(root: &std::path::Path, plan_path: &std::path::Path) -> PathBuf {
         reason: "thin-after fixture".to_string(),
         bytes: 0,
         reversibility: Reversibility::Reversible,
+        retention_class: Default::default(),
     }];
     let mut plan = DeletionPlan::new(vec![root.to_path_buf()], false, false, items, vec![]);
     plan.approval = Some(plan.sign_approval(TEST_SECRET, "test", "thin-after fixture"));

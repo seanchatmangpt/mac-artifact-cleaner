@@ -445,6 +445,7 @@ fn admit_refuses_tmp_item_without_recorded_root() {
             reason: TMP_BUILD_REASON.to_string(),
             bytes: 1024,
             reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
         }],
         vec![],
     );
@@ -466,6 +467,7 @@ fn admit_refuses_tmp_item_without_recorded_root() {
             reason: TMP_BUILD_REASON.to_string(),
             bytes: 1024,
             reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
         }],
         vec![],
     );
@@ -485,6 +487,7 @@ fn admit_refuses_tmp_item_without_recorded_root() {
             reason: TMP_BUILD_REASON.to_string(),
             bytes: 1024,
             reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
         }],
         vec![],
     );
@@ -508,6 +511,7 @@ fn admit_refuses_relative_and_parent_paths() {
                 reason: "rust target".to_string(),
                 bytes: 0,
                 reversibility: Reversibility::Reversible,
+                retention_class: Default::default(),
             }],
             vec![],
         );

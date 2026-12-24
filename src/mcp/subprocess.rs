@@ -342,6 +342,7 @@ impl OclnrRunner {
         &self,
         workspace: &PathBuf,
         receipt_file: Option<&PathBuf>,
+        reconcile_tolerance: Option<f64>,
     ) -> Result<SubprocessResult, ErrorResponse> {
         let mut cmd = Command::new(&self.oclnr_path);
         cmd.arg("receipt")
@@ -352,6 +353,9 @@ impl OclnrRunner {
 
         if let Some(receipt) = receipt_file {
             cmd.arg("--receipt").arg(receipt);
+        }
+        if let Some(tol) = reconcile_tolerance {
+            cmd.arg("--reconcile-tolerance").arg(tol.to_string());
         }
 
         self.run_command(cmd, "oclnr receipt verify")
@@ -561,6 +565,119 @@ impl OclnrRunner {
             .wait_with_output()
             .map_err(|e| ErrorResponse::subprocess_failed("oclnr doctor", &e.to_string()))?;
 
+        Ok(SubprocessResult {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        })
+    }
+
+    /// Run: oclnr drift record --mount <mount> [--note <note>]
+    #[allow(clippy::result_large_err)]
+    pub fn drift_record(
+        &self,
+        workspace: &PathBuf,
+        mount: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<SubprocessResult, ErrorResponse> {
+        let mut cmd = Command::new(&self.oclnr_path);
+        cmd.arg("drift")
+            .arg("record")
+            .current_dir(workspace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(m) = mount {
+            cmd.arg("--mount").arg(m);
+        }
+        if let Some(n) = note {
+            cmd.arg("--note").arg(n);
+        }
+        self.run_command(cmd, "oclnr drift record")
+    }
+
+    /// Run: oclnr drift check [--mount <mount>] — exits 2 on a drift signal
+    /// (CLI-only convention; the MCP surface reports signals as data).
+    #[allow(clippy::result_large_err)]
+    pub fn drift_check(
+        &self,
+        workspace: &PathBuf,
+        mount: Option<&str>,
+    ) -> Result<SubprocessResult, ErrorResponse> {
+        let mut cmd = Command::new(&self.oclnr_path);
+        cmd.arg("drift")
+            .arg("check")
+            .current_dir(workspace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(m) = mount {
+            cmd.arg("--mount").arg(m);
+        }
+        self.run_command(cmd, "oclnr drift check")
+    }
+
+    /// Run: oclnr drift history [--mount <mount>] [--limit N]
+    #[allow(clippy::result_large_err)]
+    pub fn drift_history(
+        &self,
+        workspace: &PathBuf,
+        mount: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<SubprocessResult, ErrorResponse> {
+        let mut cmd = Command::new(&self.oclnr_path);
+        cmd.arg("drift")
+            .arg("history")
+            .current_dir(workspace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(m) = mount {
+            cmd.arg("--mount").arg(m);
+        }
+        if let Some(l) = limit {
+            cmd.arg("--limit").arg(l.to_string());
+        }
+        self.run_command(cmd, "oclnr drift history")
+    }
+
+    /// Run: oclnr agents report
+    #[allow(clippy::result_large_err)]
+    pub fn agents_report(&self, workspace: &PathBuf) -> Result<SubprocessResult, ErrorResponse> {
+        let cmd = Command::new(&self.oclnr_path)
+            .arg("agents")
+            .arg("report")
+            .current_dir(workspace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| ErrorResponse::subprocess_failed("oclnr agents report", &e.to_string()))?;
+        let output = cmd
+            .wait_with_output()
+            .map_err(|e| ErrorResponse::subprocess_failed("oclnr agents report", &e.to_string()))?;
+        Ok(SubprocessResult {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        })
+    }
+
+    /// Run: oclnr agents scan [--json]
+    #[allow(clippy::result_large_err)]
+    pub fn agents_scan(
+        &self,
+        workspace: &PathBuf,
+        json: bool,
+    ) -> Result<SubprocessResult, ErrorResponse> {
+        let mut cmd = Command::new(&self.oclnr_path);
+        cmd.arg("agents")
+            .arg("scan")
+            .current_dir(workspace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd
+            .output()
+            .map_err(|e| ErrorResponse::subprocess_failed("oclnr agents scan", &e.to_string()))?;
         Ok(SubprocessResult {
             status: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),

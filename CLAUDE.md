@@ -16,7 +16,7 @@ cargo test <name> -- --nocapture
 cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 cargo run --bin oclnr -- <noun> <verb>
-cargo run --bin oclnr-mcp         # MCP server (9 resource-grouped tools)
+cargo run --bin oclnr-mcp         # MCP server (11 resource-grouped tools)
 
 # Aliases (.cargo/config.toml)
 cargo dx        # all tests
@@ -35,7 +35,7 @@ src/
   domain/      — Pure Rust. Zero std::fs, std::process, or OS calls. Business logic only.
   integration/ — All filesystem, OS, tmutil, Docker, GitHub I/O lives here.
   nouns/       — CLI subcommand handlers. Bridges integration ↔ domain.
-  mcp/         — MCP server (oclnr-mcp): 9 resource-grouped tools exposing the full workflow over JSON-RPC.
+  mcp/         — MCP server (oclnr-mcp): 11 resource-grouped tools exposing the full workflow over JSON-RPC.
 ```
 
 **Workspace members:** `osx-clnr` (root), `cfab-surface` (visualization)  
@@ -71,7 +71,7 @@ src/
 
 ### MCP server (`src/mcp/`)
 
-`oclnr-mcp` exposes 9 resource-grouped tools over JSON-RPC, each dispatched by an `action`
+`oclnr-mcp` exposes 11 resource-grouped tools over JSON-RPC, each dispatched by an `action`
 parameter, for Claude to drive the full workflow:
 
 | Tool | Actions |
@@ -85,6 +85,8 @@ parameter, for Claude to drive the full workflow:
 | `docker` | `scan` \| `plan` \| `prune` (requires `confirm: true`; writes a plain JSON receipt, not affidavit-sealed — Docker/Colima cleanup has no plan/approval concept to bind a seal to) |
 | `emergency_reclaim` | *(no actions — standalone; scans and deletes in one call, kept separate from `delete` deliberately)* |
 | `doctor` | `architecture` \| `substrate` \| `doctests` \| `privacy` \| `domain-purity` \| `scan-delete-separation` (dispatched by a `check` parameter; read-only, non-destructive) |
+| `drift` | `record` \| `check` \| `history` — the disk tick's observe step. `record` appends a free-space sample to the append-only series (`~/.oclnr/drift/samples.jsonl`); `check` returns the I-MR + Western Electric verdict as DATA (`verdict: in_control \| insufficient_series \| signal` + signals array), never as an error; `history` prints the series with computed limits |
+| `agents` | `report` \| `scan` — agent session-residue observation (antigravity brain/conversations, Claude chat transcripts, ocel-hot). Stale-regenerable classes surface as tick candidates; chat trees are report-only and transcripts are protected-never. Scan appends a baseline record so growth rates surface on the next scan. Observation only: never deletes |
 
 **When using Claude to clean disk: use MCP tools — not raw `cargo run` or shell commands.**
 This is enforced, not just advisory: `.claude/settings.json` has a `PreToolUse` hook on `Bash`
@@ -146,6 +148,8 @@ Always drive cleanup through the MCP server. Never use `rm -rf`, `find -delete`,
 | `emergency` | `artifact`, `integration::fs` |
 | `doctor` | `doctor` |
 | `privacy` | `redaction` |
+| `drift record/check/history` | `domain::spc` (I-MR + Western Electric run rules over the free-space series; `drift check` exits 2 on a signal — CLI-only convention, MCP returns the verdict as data), `integration::drift_store` (`~/.oclnr/drift/samples.jsonl`) |
+| `agents report/scan` | `domain::agent_residue` + `integration::agent_residue` (`~/.oclnr/agents/scans.jsonl`); classification dispatch law — stale brain/ocel-hot are tick candidates, chat transcripts protected-never report-only |
 | `autoclean run` | orchestrates `plan build` → `plan approve` → `delete execute` → `receipt verify` as subprocesses; hard `--max-reclaim-gb` cap (default 50) on non-target items, refuses a run whose only non-target item exceeds the cap; rust `target` dirs are always admitted (a rebuild restores them) and are outside that cap; Unknown/Irreversible items are deferred and do not cancel the run; `--ignore-recent-hours` defaults to 24h; never touches Docker/Colima or wholesale `~/Library/Caches`; `plan build` drops candidates containing git-tracked files and never nominates package stores (installed extensions/plugins/tool caches) |
 | `monitor --watch --reclaim snapshots[,builds]` | `pressure` (`decide_reclaim`: Idle/Thin/Cooldown with margin + per-strategy cooldown stamps in `~/.oclnr/`); snapshots via `snapshot::thin_and_seal` (same sealed receipt as `snapshot thin`); builds via `autoclean run --builds-only --exclude-live-cwds` (regenerable build dirs only). Rust `target` dirs are deleted even when a live cwd or a fresh mtime would exclude another build dir. `daemon install-pressure-monitor` defaults to `snapshots,builds` |
 | `daemon install-pressure-monitor/uninstall-pressure-monitor` | writes/loads a `com.oclnr.pressure` KeepAlive LaunchAgent running `monitor --watch --reclaim ...` |
@@ -174,7 +178,7 @@ oclnr receipt verify     →  deletion-receipt.jsonocel
 
 ## Dependencies
 
-- **affidavit** (git) — Receipt sealing. Features: `["core"]` **only**. Never enable `discovery`/`conformance` — they pull `wasm4pm` which hard-pins `wasm-bindgen =0.2.100` and conflicts with chrono's transitive dep.
+- **affidavit** (path `../affidavit`, 26.12.8) — Receipt sealing under PQC-512 (operator law 2026-12-21: the 256-bit digest is banned everywhere; SHA2-512 domain hashing is the replacement; `DeletionResult.sha512_hash`). Local sibling workspace, not published. Never enable `discovery`/`conformance` features — they pull `wasm4pm` which hard-pins `wasm-bindgen =0.2.100` and conflicts with chrono's transitive dep.
 - **wasm4pm-compat** — OCEL v2 types and validation
 - **ignore** — Filesystem traversal with barrier support
 - **clap-noun-verb** (path dep) — CLI framework

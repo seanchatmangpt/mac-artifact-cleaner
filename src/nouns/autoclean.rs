@@ -27,13 +27,19 @@
 //!   rust `target` directories are not recency-shielded.
 //! - Every run's plan/receipt files and a one-line summary are appended to
 //!   `~/Library/Logs/oclnr/autoclean.log`, so a run nobody watched is still
-//!   fully auditable afterward.
+//!   auditable afterward.
 
 use std::{path::PathBuf, process::Command};
 
 use clap::Subcommand;
 
-use crate::domain::ocel::{build_autoclean_run_ocel, AutocleanRunFacts};
+use crate::{
+    domain::{
+        ocel::{build_autoclean_run_ocel, build_disk_tick_ocel, AutocleanRunFacts, DiskTickFacts},
+        tick::{cap_tighten_gb, TickGate, TickLedgerRecord, TickStanding},
+    },
+    integration::tick_store,
+};
 
 #[derive(Subcommand, Debug)]
 pub enum AutocleanAction {
@@ -74,6 +80,17 @@ pub enum AutocleanAction {
             value_parser = clap::value_parser!(u64).range(1..)
         )]
         tmp_min_idle_hours: u64,
+        /// Run under a drift gate (the disk tick): record a free-space
+        /// sample, evaluate the SPC series in-process, tighten the cap on a
+        /// signal, filter the plan to tick-eligible (stale-regenerable)
+        /// items, and write the tick ledger + OCEL evidence. Unknown values
+        /// refuse the run.
+        #[arg(long)]
+        gate: Option<String>,
+        /// Minimum stale-regenerable bytes for the gated tick to act
+        /// (below this the tick is a NOOP). Gated runs only.
+        #[arg(long, default_value_t = 5.0)]
+        min_stale_gb: f64,
     },
     /// Show the standing of unattended runs, parsed from
     /// `~/Library/Logs/oclnr/autoclean.log`: last outcome, freed bytes,
@@ -91,15 +108,25 @@ pub fn handle(action: AutocleanAction) -> anyhow::Result<()> {
             exclude_live_cwds,
             no_tmp_dirs,
             tmp_min_idle_hours,
-        } => run(RunOptions {
-            max_reclaim_gb,
-            ignore_recent_hours,
-            yes,
-            builds_only,
-            exclude_live_cwds,
-            no_tmp_dirs,
-            tmp_min_idle_hours,
-        }),
+            gate,
+            min_stale_gb,
+        } => {
+            let gate = match gate {
+                Some(g) => Some(TickGate::parse(&g)?),
+                None => None,
+            };
+            run(RunOptions {
+                max_reclaim_gb,
+                ignore_recent_hours,
+                yes,
+                builds_only,
+                exclude_live_cwds,
+                no_tmp_dirs,
+                tmp_min_idle_hours,
+                gate,
+                min_stale_gb,
+            })
+        }
         AutocleanAction::Status => print_status(),
     }
 }
@@ -155,6 +182,7 @@ pub fn exceeds_cap(total_bytes: u64, max_reclaim_gb: f64) -> bool {
 ///     reason: "rust target".to_string(),
 ///     bytes: gb * 1024 * 1024 * 1024,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 ///
 /// // 25+25+25 GB against a 50 GB budget: the first two fill it exactly, the
@@ -222,7 +250,8 @@ fn append_log(line: &str) -> anyhow::Result<()> {
 /// Terminal outcome of one unattended run, as classified from its log lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutocleanOutcome {
-    /// Ran to completion (`done.` line present) and deleted something.
+    /// Ran through all pipeline stages (terminal summary line present)
+    /// and deleted something.
     Ok,
     /// Ran, plan was empty — nothing to clean.
     NothingToDo,
@@ -289,9 +318,9 @@ pub fn parse_log_ts(tag: &str) -> Option<i64> {
 }
 
 /// Severity rank used to pick a run's terminal outcome when several
-/// classified lines exist (a failed run has no `done.` line, but a
-/// successful one has exactly one terminal marker; rank guards against
-/// reordering anyway).
+/// classified lines exist (a failed run has no terminal summary marker,
+/// but a successful one has exactly one; rank guards against reordering
+/// anyway).
 fn outcome_rank(line: &str) -> Option<(u8, AutocleanOutcome)> {
     // Snapshot-thin failures are explicitly non-fatal — the file cleanup
     // already succeeded — so they must not classify a run as Failed.
@@ -461,16 +490,16 @@ fn print_status() -> anyhow::Result<()> {
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .map(|dt| dt.to_rfc3339())
         .unwrap_or_else(|| "?".to_string());
-    println!("Runs recorded:   {} ({} in the last 7 days)", s.runs_total, s.runs_last_7d);
+    println!("Runs recorded: {} ({} in the last 7 days)", s.runs_total, s.runs_last_7d);
     println!(
-        "Last run:        {} — {}",
+        "Last run: {} — {}",
         last_when,
         s.last_outcome.map(|o| o.to_string()).unwrap_or_else(|| "?".to_string())
     );
     if let Some(freed) = &s.last_freed {
-        println!("Last reclaim:    {freed}");
+        println!("Last reclaim: {freed}");
     }
-    println!("  detail: {}", s.last_detail);
+    println!(" detail: {}", s.last_detail);
     match read_last_trigger_unix() {
         Some(t) => println!(
             "Last pressure-trigger: {}",
@@ -509,6 +538,10 @@ pub struct RunOptions {
     pub exclude_live_cwds: bool,
     pub no_tmp_dirs: bool,
     pub tmp_min_idle_hours: u64,
+    /// Drift gate (the disk tick); None = plain run.
+    pub gate: Option<TickGate>,
+    /// Min stale-regenerable bytes for the gated tick to act.
+    pub min_stale_gb: f64,
 }
 
 /// Narrows a freshly built plan for the pressure path: keep only regenerable
@@ -629,7 +662,13 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
     // index over them.
     let mut facts = AutocleanRunFacts {
         run_id: ts.clone(),
-        trigger: std::env::var("OCLNR_AUTOCLEAN_TRIGGER").unwrap_or_else(|_| "scheduled".into()),
+        // Fail honest on NotUnicode: a mangled trigger must not silently
+        // claim "scheduled" in the evidence trail.
+        trigger: match std::env::var("OCLNR_AUTOCLEAN_TRIGGER") {
+            Ok(v) => v,
+            Err(std::env::VarError::NotPresent) => "scheduled".into(),
+            Err(e) => format!("not-unicode ({e})"),
+        },
         max_reclaim_gb,
         ..Default::default()
     };
@@ -645,6 +684,30 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         }
     };
 
+    // Tick-gate state: only gated runs carry the tick ledger record. The
+    // record is committed at every terminal outcome (commit_tick_evidence
+    // below), so a failed or refused tick still lands its evidence line.
+    let mut tick: Option<TickLedgerRecord> = opts.gate.map(|gate| TickLedgerRecord {
+        ts_unix: chrono::Utc::now().timestamp(),
+        run_id: ts.clone(),
+        gate: gate.as_str().to_string(),
+        standing: TickStanding::Noop,
+        escalated: false,
+        signals: Vec::new(),
+        min_stale_bytes: (opts.min_stale_gb * 1024.0 * 1024.0 * 1024.0).round() as u64,
+        stale_bytes: 0,
+        max_reclaim_gb,
+        cap_tightened_gb: None,
+        planned_bytes: 0,
+        freed_bytes: None,
+        deferred_items: 0,
+        outcome: String::new(),
+        plan_path: None,
+        receipt_path: None,
+        errors: Vec::new(),
+    });
+    // Drift escalation writes rec.cap_tightened_gb directly (the ledger
+    // record carries it); ungated runs keep the configured cap unchanged.
     println!("[autoclean {ts}] building plan (ignore_recent_hours={ignore_recent_hours})...");
     let mut build_cmd = Command::new(&exe);
     build_cmd.current_dir(home_ref).args([
@@ -657,6 +720,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         "--tmp-min-idle-hours",
         &opts.tmp_min_idle_hours.to_string(),
     ]);
+    // Fork A: a gated run passes the file-level age gate unconditionally
+    // (the argv construction below inserts the flag) — the dir-level gate
+    // cannot see a fresh file inside an old tree.
+    if opts.gate.is_some() {
+        build_cmd.arg("--verify-file-age");
+    }
     if opts.no_tmp_dirs {
         build_cmd.arg("--no-tmp-dirs");
     }
@@ -675,6 +744,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         eprintln!("{msg}");
         append_log(&msg)?;
         notify_nonfatal(NOTIFY_TITLE, "unattended run FAILED at plan build — see autoclean.log");
+        if let Some(rec) = tick.as_mut() {
+            rec.standing = TickStanding::Blocked;
+            rec.outcome = "failed".into();
+            rec.errors.push("plan_build_failed".into());
+            commit_tick_evidence(rec, &dir);
+        }
         anyhow::bail!("plan build failed");
     }
 
@@ -698,6 +773,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
                 );
                 eprintln!("{msg}");
                 append_log(&msg)?;
+                if let Some(rec) = tick.as_mut() {
+                    rec.standing = TickStanding::Blocked;
+                    rec.outcome = "refused".into();
+                    rec.errors.push("live_cwd_refused".into());
+                    commit_tick_evidence(rec, &dir);
+                }
                 return Ok(());
             }
         }
@@ -706,7 +787,7 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
     // run, so two erlang crash dumps (17 MB) blocked every reversible
     // `target/` on the machine (2026-10-13..22). Rust target dirs are
     // admitted even if mislabeled: deleting one costs a rebuild.
-    let (admitted, fenced) = split_unattended_items(std::mem::take(&mut plan.items));
+    let (mut admitted, fenced) = split_unattended_items(std::mem::take(&mut plan.items));
     if !fenced.is_empty() {
         let msg = format!(
             "[autoclean {ts}] deferred {} unknown/irreversible item(s) (left in place; they do \
@@ -717,8 +798,123 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         println!("{msg}");
         append_log(&msg)?;
     }
+    // Nomination wall: the retention fence applies to ALL unattended runs
+    // (builds-only, pressure, tick, plain daily): only stale-regenerable
+    // items survive; protected-never / human-decision items are dropped
+    // here, named with their classes, and a gated run credits them to the
+    // tick ledger's deferred_items. The approve-time fence remains the
+    // fail-safe second wall — it burns the run and deletes nothing past a
+    // classification gap.
+    let (kept, ret_fenced) = crate::domain::retention::retain_tick_eligible(admitted);
+    admitted = kept;
+    if !ret_fenced.is_empty() {
+        let msg = format!(
+            "[autoclean {ts}] deferred {} retention-fenced item(s) (only stale-regenerable is deletable by an unattended run): {}",
+            ret_fenced.len(),
+            ret_fenced
+                .iter()
+                .map(|i| format!("{} [{}]", i.path.display(), i.retention_class.label()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!("{msg}");
+        append_log(&msg)?;
+        if let Some(rec) = tick.as_mut() {
+            rec.deferred_items += ret_fenced.len() as u64;
+        }
+    }
+
+    // Tick gates (drift + retention), before the targets/rest partition:
+    // the retention fence keeps only tick-eligible (stale-regenerable)
+    // items — the tick never signs a plan carrying protected or
+    // human-decision items; the drift sample is recorded even on a NOOP so
+    // the free-space series keeps growing every tick.
+    if let Some(rec) = tick.as_mut() {
+        let (kept, ret_deferred) = crate::domain::retention::retain_tick_eligible(admitted);
+        rec.deferred_items += ret_deferred.len() as u64;
+        if !ret_deferred.is_empty() {
+            let msg = format!(
+                "[autoclean {ts}] tick deferred {} retention-fenced item(s) (tick-eligible = stale-regenerable only): {}",
+                ret_deferred.len(),
+                ret_deferred.iter().map(|i| i.path.display().to_string()).collect::<Vec<_>>().join(", ")
+            );
+            println!("{msg}");
+            append_log(&msg)?;
+        }
+        admitted = kept;
+
+        // BASELINE: append this tick's free-space sample so the series the
+        // SPC gate reads keeps growing even on a NOOP tick.
+        match crate::integration::fs::volume_space(std::path::Path::new("/")) {
+            Ok(v) => {
+                let sample = crate::domain::spc::DriftSample {
+                    ts_unix: chrono::Utc::now().timestamp(),
+                    available_bytes: v.available,
+                    total_bytes: Some(v.total),
+                    mount: "/".into(),
+                    note: Some("tick".into()),
+                };
+                if let Err(e) = crate::integration::drift_store::append_sample(&sample) {
+                    eprintln!("[tick] warning: could not append drift sample: {e}");
+                }
+            }
+            Err(e) => eprintln!("[tick] warning: could not sample free space: {e}"),
+        }
+        // OBSERVE: in-process I-MR + Western Electric evaluation over the
+        // recorded series; a signal tightens the cap toward the overshoot
+        // (escalate, never silently absorb).
+        let values: Vec<f64> = crate::integration::drift_store::read_samples()
+            .map(|(s, _skipped)| {
+                s.iter().filter(|x| x.mount == "/").map(|x| x.available_bytes as f64).collect()
+            })
+            .unwrap_or_default();
+        if let Some(limits) = crate::domain::spc::imr_limits(&values) {
+            if let Some(latest) = values.last().copied() {
+                let overshoot = crate::domain::spc::drift_overshoot_bytes(&limits, latest);
+                if overshoot > 0 {
+                    let tightened = cap_tighten_gb(rec.max_reclaim_gb, overshoot);
+                    rec.cap_tightened_gb = Some(tightened);
+                    println!(
+                        "[autoclean {ts}] tick escalated: cap tightened {} GB -> {:.1} GB (drift overshoot {})",
+                        rec.max_reclaim_gb,
+                        tightened,
+                        crate::integration::progress::human_bytes(overshoot)
+                    );
+                }
+            }
+        }
+        if let crate::domain::spc::SpcVerdict::Signal(signals) =
+            crate::nouns::drift::check_series("/")?
+        {
+            rec.escalated = true;
+            rec.signals = signals.iter().map(|s| s.rule.label().to_string()).collect();
+        }
+    }
     let (targets, rest): (Vec<_>, Vec<_>) = admitted.into_iter().partition(is_rust_target_item);
     facts.plan_path = Some(plan_file.display().to_string());
+
+    // Min-stale dispatch law: measured on kept items after the retention
+    // filter, before cap trim (plan risk 8). Below the floor the tick is a
+    // NOOP — sub-floor housekeeping is not worth an execute cycle.
+    let stale_bytes: u64 = targets.iter().chain(rest.iter()).map(|i| i.bytes).sum();
+    if let Some(rec) = tick.as_mut() {
+        rec.stale_bytes = stale_bytes;
+        rec.plan_path = Some(plan_file.display().to_string());
+        if stale_bytes < rec.min_stale_bytes {
+            rec.standing = TickStanding::Noop;
+            rec.outcome = "noop".into();
+            rec.deferred_items += fenced.len() as u64;
+            commit_tick_evidence(rec, &dir);
+            let msg = format!(
+                "[autoclean {ts}] tick NOOP: {} stale-regenerable is below the {:.1} GB floor — nothing worth an execute cycle",
+                crate::integration::progress::human_bytes(stale_bytes),
+                opts.min_stale_gb
+            );
+            println!("{msg}");
+            append_log(&msg)?;
+            return Ok(());
+        }
+    }
 
     if targets.is_empty() && rest.is_empty() {
         if fenced.is_empty() {
@@ -747,12 +943,15 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
     }
 
     let rest_bytes: u64 = rest.iter().map(|i| i.bytes).sum();
-    let (kept_rest, deferred) = if exceeds_cap(rest_bytes, max_reclaim_gb) {
+    // Drift escalation tightens the cap; ungated runs keep the configured
+    // cap unchanged (monitor/autoclean interaction risk 2).
+    let effective_cap_gb = tick.as_ref().and_then(|r| r.cap_tightened_gb).unwrap_or(max_reclaim_gb);
+    let (kept_rest, deferred) = if exceeds_cap(rest_bytes, effective_cap_gb) {
         // Cap as budget for everything that is not a rust target. A rust
         // target is outside that budget: it is one rebuildable directory,
         // and a single target larger than the cap used to refuse the run
         // that would have deleted it.
-        trim_plan_items_to_cap(rest, max_reclaim_gb)
+        trim_plan_items_to_cap(rest, effective_cap_gb)
     } else {
         (rest, Vec::new())
     };
@@ -772,6 +971,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
             NOTIFY_TITLE,
             "run REFUSED: single plan item exceeds the safety cap — review needed",
         );
+        if let Some(rec) = tick.as_mut() {
+            rec.standing = TickStanding::Blocked;
+            rec.outcome = "refused".into();
+            rec.errors.push("cap_refused".into());
+            commit_tick_evidence(rec, &dir);
+        }
         return Ok(());
     }
 
@@ -847,6 +1052,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
         eprintln!("{msg}");
         append_log(&msg)?;
         notify_nonfatal(NOTIFY_TITLE, "unattended run FAILED at plan approve — see autoclean.log");
+        if let Some(rec) = tick.as_mut() {
+            rec.standing = TickStanding::Blocked;
+            rec.outcome = "failed".into();
+            rec.errors.push("plan_approve_failed".into());
+            commit_tick_evidence(rec, &dir);
+        }
         anyhow::bail!("plan approve failed");
     }
 
@@ -881,6 +1092,12 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
             NOTIFY_TITLE,
             "unattended run FAILED at delete execute — see autoclean.log",
         );
+        if let Some(rec) = tick.as_mut() {
+            rec.standing = TickStanding::Blocked;
+            rec.outcome = "failed".into();
+            rec.errors.push("delete_execute_failed".into());
+            commit_tick_evidence(rec, &dir);
+        }
         anyhow::bail!("delete execute failed");
     }
 
@@ -905,6 +1122,33 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
 
     facts.receipt_path = Some(receipt_file.display().to_string());
     facts.outcome = "completed".into();
+    if let Some(rec) = tick.as_mut() {
+        rec.plan_path = Some(plan_file.display().to_string());
+        rec.receipt_path = Some(receipt_file.display().to_string());
+        rec.planned_bytes = approved_bytes;
+        rec.outcome = "completed".into();
+        // Standing from the verify verdict: the Alive variant requires
+        // verify to pass
+        // (including the tolerant reconcile); anything else is PARTIAL and
+        // the next tick fixes forward.
+        rec.standing = if verify.status.code() == Some(0) {
+            TickStanding::Alive
+        } else {
+            TickStanding::Partial
+        };
+        rec.freed_bytes = std::fs::read_to_string(&receipt_file)
+            .ok()
+            .and_then(|c| serde_json::from_str::<crate::domain::receipt::DeletionReceipt>(&c).ok())
+            .map(|r| {
+                r.execution_record
+                    .results
+                    .iter()
+                    .filter(|x| x.status == crate::domain::receipt::DeletionStatus::Deleted)
+                    .map(|x| x.bytes_freed)
+                    .sum()
+            });
+        commit_tick_evidence(rec, &dir);
+    }
     let msg = format!(
         "[autoclean {ts}] done. plan={} receipt={} verify_exit={:?}",
         plan_file.display(),
@@ -933,6 +1177,43 @@ fn run(opts: RunOptions) -> anyhow::Result<()> {
     }
     emit_run_ocel(&facts);
     Ok(())
+}
+
+/// Writes the gated tick's ledger line + tick OCEL evidence file
+/// (`{run_id}-disk-tick.jsonocel` in the autoclean log dir). Non-fatal: the
+/// per-stage artifacts are the primary receipts; this is the run-level tick
+/// evidence, committed at every terminal outcome — a failed or refused tick
+/// is exactly when the evidence matters most.
+fn commit_tick_evidence(rec: &TickLedgerRecord, dir: &std::path::Path) {
+    if let Err(e) = tick_store::append_record(rec) {
+        eprintln!("[tick] warning: could not append tick-ledger line: {e}");
+    }
+    let facts = DiskTickFacts {
+        run_id: rec.run_id.clone(),
+        gate: rec.gate.clone(),
+        standing: rec.standing.as_str().to_string(),
+        escalated: rec.escalated,
+        signals: rec.signals.join(","),
+        min_stale_bytes: rec.min_stale_bytes,
+        stale_bytes: rec.stale_bytes,
+        max_reclaim_gb: rec.max_reclaim_gb,
+        cap_tightened_gb: rec.cap_tightened_gb,
+        planned_bytes: rec.planned_bytes,
+        freed_bytes: rec.freed_bytes,
+        deferred_items: rec.deferred_items,
+        outcome: rec.outcome.clone(),
+        plan_path: rec.plan_path.clone(),
+        receipt_path: rec.receipt_path.clone(),
+    };
+    let log = build_disk_tick_ocel(&facts);
+    let path = dir.join(format!("{}-disk-tick.jsonocel", rec.run_id));
+    match serde_json::to_string_pretty(&log)
+        .map_err(anyhow::Error::from)
+        .and_then(|s| std::fs::write(&path, s).map_err(anyhow::Error::from))
+    {
+        Ok(()) => println!("[tick] OCEL written: {}", path.display()),
+        Err(e) => eprintln!("[tick] warning: could not write tick OCEL: {e}"),
+    }
 }
 
 /// First stdout line beginning with `Deleted `, else the fallback marker so a

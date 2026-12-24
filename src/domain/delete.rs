@@ -29,6 +29,7 @@ use crate::domain::{
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -50,6 +51,7 @@ use crate::domain::{
 ///         reason: "system directory".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -85,6 +87,7 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -103,6 +106,7 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 ///         reason: "system directory".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -125,6 +129,7 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -142,6 +147,7 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 ///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -159,6 +165,7 @@ pub fn validate_plan_item(item_path: &Path, plan: &DeletionPlan) -> bool {
 ///         reason: osx_clnr::domain::tmp_roots::TMP_BUILD_REASON.to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Reversible,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -256,6 +263,7 @@ impl Admit for DeletionPlanAdjudicator {
 ///         reason: "rust target".to_string(),
 ///         bytes: 0,
 ///         reversibility: Reversibility::Unknown,
+///         retention_class: Default::default(),
 ///     }],
 ///     vec![],
 /// );
@@ -324,6 +332,7 @@ pub fn require_plan_approved(plan: &DeletionPlan, secret: &[u8]) -> Result<(), S
 ///     reason: "rust target".to_string(),
 ///     bytes: 1234,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// // Positive: a missing path is classified SkippedMissing regardless of kind.
 /// assert_eq!(
@@ -337,6 +346,7 @@ pub fn require_plan_approved(plan: &DeletionPlan, secret: &[u8]) -> Result<(), S
 ///     reason: "stale branch".to_string(),
 ///     bytes: 0,
 ///     reversibility: Reversibility::Compensatable,
+///     retention_class: Default::default(),
 /// };
 /// // Refusal: GitHub-kind items are never deleted by `delete execute`.
 /// assert_eq!(
@@ -362,6 +372,7 @@ pub fn require_plan_approved(plan: &DeletionPlan, secret: &[u8]) -> Result<(), S
 ///     reason: "rust target".to_string(),
 ///     bytes: 1234,
 ///     reversibility: Reversibility::Reversible,
+///     retention_class: Default::default(),
 /// };
 /// // Negative: an existing File/Dir item requires an actual delete — `None`.
 /// assert_eq!(classify_nonmutating_outcome(&dir_item, true), None);

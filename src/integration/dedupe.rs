@@ -118,7 +118,7 @@ pub fn private_size(_path: &Path) -> Option<u64> {
 
 /// Runs the full read-only dedupe scan over `roots`.
 ///
-/// Walk → size-collision filter (domain) → parallel BLAKE3 hash + private
+/// Walk → size-collision filter (domain) → parallel SHA-512 hash + private
 /// size (integration) → grouping and reclaim (domain).
 pub fn scan_duplicates(roots: &[PathBuf], min_size: u64) -> anyhow::Result<DedupeReport> {
     let mut all = Vec::new();

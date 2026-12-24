@@ -50,7 +50,7 @@ pub struct SjWorkOrderRecord {
     pub provider: String,
     pub provider_execution_id: String,
     /// `sj:receipt` payload commitment: the affidavit chain_hash
-    /// (blake3, hex) over the exact consequence payload bytes. `None` until
+    /// (sha512, hex) over the exact consequence payload bytes. `None` until
     /// sealed by `affidavit_integration`.
     pub chain_hash: Option<String>,
     /// The refusal-registry seam this record's refusal (if any) is registered
@@ -61,6 +61,34 @@ pub struct SjWorkOrderRecord {
 impl SjWorkOrderRecord {
     /// True when this record is a typed refusal that belongs in the `sj:`
     /// refusal registry.
+    ///
+    /// ```
+    /// use osx_clnr::domain::sj_projection::{SjWorkOrderRecord, SJ_REFUSAL_REGISTRY_SEAM};
+    ///
+    /// let record = SjWorkOrderRecord {
+    ///     subject: "osx-clnr@aaaaaaa".into(), repo: "/src/osx-clnr".into(),
+    ///     base_sha: "a".repeat(40), authority_ceiling: "DO".into(),
+    ///     grant: "plan:approved".into(), actor: "oclnr-cli".into(),
+    ///     replay_identity: "sha256-64hex@/w/receipt.jsonocel".into(),
+    ///     standing: "ALIVE".into(), broken_term: None,
+    ///     work_order: "oclnr-plan:abc".into(), origin_authority_ceiling: "DO".into(),
+    ///     provider: "oclnr".into(), provider_execution_id: "oclnr:sha256:abc".into(),
+    ///     chain_hash: None, refusal_registry: SJ_REFUSAL_REGISTRY_SEAM,
+    /// };
+    /// // Positive: ALIVE is not a refusal.
+    /// assert!(!record.is_refusal());
+    ///
+    /// // Negative: a REFUSED standing is registry material.
+    /// let mut refused = record.clone();
+    /// refused.standing = "REFUSED(no-grant)".into();
+    /// assert!(refused.is_refusal());
+    ///
+    /// // Refusal tier: BLOCKED is adjacent vocabulary but not REFUSED — it
+    /// // must not enter the refusal registry seam.
+    /// let mut blocked = record.clone();
+    /// blocked.standing = "BLOCKED:nonzero-exit".into();
+    /// assert!(!blocked.is_refusal());
+    /// ```
     pub fn is_refusal(&self) -> bool {
         self.standing.starts_with("REFUSED")
     }
@@ -68,6 +96,44 @@ impl SjWorkOrderRecord {
 
 /// Total 1:1 projection `RReceipt -> SjWorkOrderRecord` per the declared
 /// mapping (docs/sjira-mapping.md).
+///
+/// ```
+/// use osx_clnr::domain::sj_projection::from_r_receipt;
+/// use osx_clnr::domain::r_projection::RReceipt;
+/// # use osx_clnr::domain::r_projection::{RIdentity, RAuthority, RConsequence, RReplay, RStanding, RProvider, RCommand};
+/// # let sha40 = "a".repeat(40);
+/// # let authority = RAuthority { ceiling: "DO".into(), grant: "plan:approved".into(), actor: "oclnr-cli".into() };
+/// # let r = RReceipt {
+/// #     identity: RIdentity { subject: "osx-clnr@aaaaaaa".into(), repo: "/src/osx-clnr".into(), subject_sha: sha40.clone(), base_sha: sha40 },
+/// #     authority: authority.clone(),
+/// #     consequence: RConsequence { commits: vec![], files_changed: vec![], remote_effects: vec!["deleted 1/1".into()] },
+/// #     replay: RReplay { commands: vec![RCommand { cmd: "oclnr delete execute".into(), cwd: "/w".into(), exit: 0, summary: "s".into(), output_sha256: "f".repeat(64) }], durable_location: "/w/r.jsonocel".into() },
+/// #     standing: RStanding { value: "ALIVE".into(), derived_from: "test".into(), broken_term: None },
+/// #     work_order_id: "oclnr-plan:abc".into(),
+/// #     origin_authority: authority,
+/// #     provider: RProvider { name: "oclnr".into(), transport: "local-process".into(), authority_ceiling: "DO".into(), receipt_protocol: "test".into() },
+/// #     provider_execution_id: format!("oclnr:sha256:{}", "f".repeat(64)),
+/// # };
+///
+/// // Positive: every field maps 1:1; chain_hash starts unsealed.
+/// let record = from_r_receipt(&r);
+/// assert_eq!(record.subject, "osx-clnr@aaaaaaa");
+/// assert_eq!(record.standing, "ALIVE");
+/// assert_eq!(record.chain_hash, None);
+///
+/// // Negative: replay identity joins the command digest to the durable location.
+/// assert_eq!(record.replay_identity, format!("{}@{}", "f".repeat(64), "/w/r.jsonocel"));
+///
+/// // Refusal tier: a REFUSED standing projects through unchanged so it can
+/// // enter the refusal registry.
+/// # let mut refused_src = r.clone();
+/// # refused_src.standing.value = "REFUSED(no-grant)".into();
+/// # refused_src.standing.broken_term = Some("R_missing_authority".into());
+/// let refused = from_r_receipt(&refused_src);
+/// assert_eq!(refused.standing, "REFUSED(no-grant)");
+/// assert_eq!(refused.broken_term.as_deref(), Some("R_missing_authority"));
+/// assert!(refused.is_refusal());
+/// ```
 pub fn from_r_receipt(r: &RReceipt) -> SjWorkOrderRecord {
     let replay_identity = r
         .replay
@@ -112,6 +178,47 @@ fn ttl_escape(s: &str) -> String {
 
 /// Emit the records as deterministic Turtle: input order, fixed field order,
 /// no timestamps, stable blank-free IRIs keyed by `provider_execution_id`.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::sj_projection::{to_sj_ttl, SjWorkOrderRecord, SJ_REFUSAL_REGISTRY_SEAM};
+///
+/// let record = SjWorkOrderRecord {
+///     subject: "osx-clnr@aaaaaaa".into(), repo: "/src/osx-clnr".into(),
+///     base_sha: "a".repeat(40), authority_ceiling: "DO".into(),
+///     grant: "plan:approved".into(), actor: "oclnr-cli".into(),
+///     replay_identity: format!("{}@/w/r.json", "f".repeat(64)),
+///     standing: "ALIVE".into(), broken_term: None,
+///     work_order: "oclnr-plan:abc".into(), origin_authority_ceiling: "DO".into(),
+///     provider: "oclnr".into(), provider_execution_id: "oclnr:sha256:f".into(),
+///     chain_hash: None, refusal_registry: SJ_REFUSAL_REGISTRY_SEAM,
+/// };
+/// let ttl = to_sj_ttl(&[record.clone()]);
+///
+/// // Positive: deterministic emission with the sj: prefix and record IRI.
+/// assert!(ttl.starts_with("@prefix sj: <tag:osx-clnr,2026:sj:> .\n"));
+/// assert!(ttl.contains("sj:wo/oclnr:sha256:f"));
+/// assert!(ttl.contains("sj:standing \"ALIVE\""));
+/// assert_eq!(ttl, to_sj_ttl(&[record.clone()]));
+///
+/// // Negative: an unsealed record emits no receiptCommitment line, and the
+/// // empty series emits only the prefix.
+/// assert!(!ttl.contains("receiptCommitment"));
+/// assert_eq!(to_sj_ttl(&[]), "@prefix sj: <tag:osx-clnr,2026:sj:> .\n");
+///
+/// // Refusal tier: a refusal carries its typed brokenTerm, and the fixed
+/// // field order puts standing before brokenTerm before workOrder.
+/// let mut refused = record;
+/// refused.standing = "REFUSED(no-work-order)".into();
+/// refused.broken_term = Some("R_missing_authority".into());
+/// let rt = to_sj_ttl(&[refused]);
+/// assert!(rt.contains("sj:brokenTerm \"R_missing_authority\""));
+/// let s = rt.find("sj:standing").unwrap();
+/// let b = rt.find("sj:brokenTerm").unwrap();
+/// let w = rt.find("sj:workOrder").unwrap();
+/// assert!(s < b && b < w);
+/// ```
 pub fn to_sj_ttl(records: &[SjWorkOrderRecord]) -> String {
     let mut out = String::new();
     out.push_str("@prefix sj: <tag:osx-clnr,2026:sj:> .\n");
@@ -289,7 +396,7 @@ mod tests {
         assert_eq!(event.objects[0].obj_type, "sj_work_order_record");
         assert_eq!(event.objects[0].id, rec.provider_execution_id);
         // Commitment is recomputable from the record's canonical emission.
-        let expected_commitment = affidavit::Blake3Hash::from_bytes(
+        let expected_commitment = affidavit::Sha512Hash::from_bytes(
             to_sj_ttl(&[from_r_receipt(&fixture_receipt())]).as_bytes(),
         );
         assert_eq!(event.payload_commitment, expected_commitment);

@@ -521,6 +521,7 @@ fn test_github_deletions_execution() {
             reason: "Empty repository".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://run/my-org/active-repo/111"),
@@ -528,6 +529,7 @@ fn test_github_deletions_execution() {
             reason: "Stale workflow run".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://branch/my-org/active-repo/feature/merged"),
@@ -535,6 +537,7 @@ fn test_github_deletions_execution() {
             reason: "Merged branch".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://release/my-org/active-repo/v1.0.0-draft"),
@@ -542,6 +545,7 @@ fn test_github_deletions_execution() {
             reason: "Draft release".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://cache/my-org/active-repo/333/stale-cache"),
@@ -549,6 +553,7 @@ fn test_github_deletions_execution() {
             reason: "Stale cache".to_string(),
             bytes: 5000,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://issue/my-org/active-repo/12"),
@@ -556,6 +561,7 @@ fn test_github_deletions_execution() {
             reason: "Stale issue".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://pr/my-org/active-repo/24"),
@@ -563,6 +569,7 @@ fn test_github_deletions_execution() {
             reason: "Stale PR".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://release-asset/my-org/active-repo/555/large-asset.zip"),
@@ -570,6 +577,7 @@ fn test_github_deletions_execution() {
             reason: "Large asset".to_string(),
             bytes: 10485760,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
     ];
 
@@ -620,18 +628,20 @@ fn test_github_deletions_execution() {
                         path: item.path.clone(),
                         status: DeletionStatus::Deleted,
                         error: None,
-                        blake3_hash: None,
+                        sha512_hash: None,
                         bytes_freed,
                         reversibility: item.reversibility,
+                        retention_class: Default::default(),
                     }
                 }
                 Err(e) => DeletionResult {
                     path: item.path.clone(),
                     status: DeletionStatus::Failed,
                     error: Some(e.to_string()),
-                    blake3_hash: None,
+                    sha512_hash: None,
                     bytes_freed: 0,
                     reversibility: item.reversibility,
+                    retention_class: Default::default(),
                 },
             }
         } else {
@@ -639,9 +649,10 @@ fn test_github_deletions_execution() {
                 path: item.path.clone(),
                 status: DeletionStatus::Failed,
                 error: Some("Invalid path".to_string()),
-                blake3_hash: None,
+                sha512_hash: None,
                 bytes_freed: 0,
                 reversibility: item.reversibility,
+                retention_class: Default::default(),
             }
         };
         results.push(res);
@@ -800,24 +811,30 @@ fn test_github_zero_thresholds() {
 fn test_github_custom_default_branch_heuristic_issue() {
     let mock = MockCommandExecutor::new();
 
-    let repo_list_json = r#"[
-        {
+    // Clock-relative freshness: the repo must stay inside the 180-day window
+    // this test runs under, on any future date (a hardcoded date aged red).
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let repo_list_json = format!(
+        r#"[
+        {{
             "name": "active-repo",
             "nameWithOwner": "my-org/active-repo",
-            "owner": {"login": "my-org"},
+            "owner": {{"login": "my-org"}},
             "isArchived": false,
             "isFork": false,
             "isEmpty": false,
-            "pushedAt": "2026-06-14T12:00:00Z",
-            "updatedAt": "2026-06-14T12:00:00Z",
-            "createdAt": "2026-06-10T12:00:00Z",
+            "pushedAt": "{recent}",
+            "updatedAt": "{recent}",
+            "createdAt": "{recent}",
             "diskUsage": 200,
             "visibility": "PUBLIC",
-            "defaultBranchRef": {
+            "defaultBranchRef": {{
                 "name": "develop"
-            }
-        }
-    ]"#;
+            }}
+        }}
+    ]"#
+    );
     mock.add_response(
         "gh",
         &[
@@ -829,7 +846,7 @@ fn test_github_custom_default_branch_heuristic_issue() {
             "name,nameWithOwner,owner,isArchived,isFork,isEmpty,pushedAt,updatedAt,createdAt,diskUsage,visibility,defaultBranchRef",
         ],
         0,
-        repo_list_json,
+        &repo_list_json,
         "",
     );
 
@@ -979,6 +996,7 @@ fn test_github_confirmation_and_refused() {
         reason: "Empty repository".to_string(),
         bytes: 0,
         reversibility: Reversibility::Unknown,
+        retention_class: Default::default(),
     }];
 
     let plan = DeletionPlan::new(vec![PathBuf::from("github://")], false, false, items, vec![]);
@@ -1119,6 +1137,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Empty repository".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://run/my-org/active-repo/111"),
@@ -1126,6 +1145,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Stale workflow run".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://branch/my-org/active-repo/feature/merged"),
@@ -1133,6 +1153,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Merged branch".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://release/my-org/active-repo/v1.0.0-draft"),
@@ -1140,6 +1161,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Draft release".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://cache/my-org/active-repo/333/stale-cache"),
@@ -1147,6 +1169,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Stale cache".to_string(),
             bytes: 5000,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://issue/my-org/active-repo/12"),
@@ -1154,6 +1177,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Stale issue".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://pr/my-org/active-repo/24"),
@@ -1161,6 +1185,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Stale PR".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         PlanItem {
             path: PathBuf::from("github://release-asset/my-org/active-repo/555/large-asset.zip"),
@@ -1168,6 +1193,7 @@ fn test_github_execute_delete_plan_helper_success() {
             reason: "Large asset".to_string(),
             bytes: 10485760,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
     ];
 
@@ -1230,6 +1256,7 @@ fn test_github_execute_delete_plan_helper_failures() {
             reason: "Failure repo".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         // Target 2: Not found branch
         PlanItem {
@@ -1238,6 +1265,7 @@ fn test_github_execute_delete_plan_helper_failures() {
             reason: "Missing branch".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         // Target 3: 404 issue
         PlanItem {
@@ -1246,6 +1274,7 @@ fn test_github_execute_delete_plan_helper_failures() {
             reason: "Missing issue".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         // Target 4: Non-GitHub URI (Should be SkippedMissing)
         PlanItem {
@@ -1254,6 +1283,7 @@ fn test_github_execute_delete_plan_helper_failures() {
             reason: "Local file".to_string(),
             bytes: 100,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
         // Target 5: Invalid GitHub URI (Should be Failed)
         PlanItem {
@@ -1262,6 +1292,7 @@ fn test_github_execute_delete_plan_helper_failures() {
             reason: "Invalid URI".to_string(),
             bytes: 0,
             reversibility: Reversibility::Unknown,
+            retention_class: Default::default(),
         },
     ];
 

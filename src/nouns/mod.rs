@@ -1,5 +1,6 @@
 //! CLI Nouns module registering subcommands.
 
+pub mod agents;
 pub mod artifact;
 pub mod audit;
 pub mod autoclean;
@@ -12,6 +13,7 @@ pub mod delete;
 pub mod dev;
 pub mod docker;
 pub mod doctor;
+pub mod drift;
 pub mod emergency;
 pub mod exclusion;
 pub mod github;
@@ -150,6 +152,16 @@ pub enum Command {
     Docker {
         #[command(subcommand)]
         action: docker::DockerAction,
+    },
+    /// Agent-residue observation (report / scan — chat trees report-only)
+    Agents {
+        #[command(subcommand)]
+        action: agents::AgentsAction,
+    },
+    /// Free-space SPC drift series (record / check / history)
+    Drift {
+        #[command(subcommand)]
+        action: drift::DriftAction,
     },
     /// Homebrew package manager scan
     Brew {
@@ -294,6 +306,8 @@ pub fn handle_cli() -> anyhow::Result<()> {
         Command::Wpm { action } => wpm::handle(action),
         Command::Github { action } => github::handle(action),
         Command::Docker { action } => docker::handle(action),
+        Command::Drift { action } => drift::handle(action),
+        Command::Agents { action } => agents::handle(action),
         Command::Brew { action } => brew::handle(action),
         Command::Daemon { action } => daemon::handle(action),
         Command::Autoclean { action } => autoclean::handle(action),

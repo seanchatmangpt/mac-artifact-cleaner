@@ -61,7 +61,7 @@ impl FsMonitor {
                                         path: path.clone(),
                                         size: meta.len(),
                                         modified,
-                                        blake3_hash: hash,
+                                        sha512_hash: hash,
                                         reason: "auto_detected".to_string(),
                                         last_seen: system_time_to_unix(SystemTime::now()) as u64,
                                     };

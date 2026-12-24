@@ -3,7 +3,7 @@
 Standing: PASS
 
 ## Identity
-- Path: `/Users/sac/osx-clnr`
+- Path: `/Users/example/osx-clnr`
 - Branch at generation: main
 - HEAD: 91c62b23980979681ed022d296faa1748085e664
 - Tracked files: 268
@@ -41,7 +41,7 @@ Standing: PASS
 
 ## Acceptance
 ```bash
-python3 ~/zcode-cli/scripts/docs_v261117.py validate /Users/sac/osx-clnr
+python3 ~/zcode-cli/scripts/docs_v261117.py validate /Users/example/osx-clnr
 ```
 Expected: exit 0 and `PASS`.
 

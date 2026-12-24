@@ -275,8 +275,9 @@ pub fn execute_delete_plan_helper(
                 path: item.path.clone(),
                 status: DeletionStatus::Refused,
                 error: Some("Deletion refused by user".to_string()),
-                blake3_hash: None,
+                sha512_hash: None,
                 bytes_freed: 0,
+                retention_class: item.retention_class,
                 reversibility: item.reversibility,
             }
         } else if !is_github_uri(&item.path) {
@@ -284,8 +285,9 @@ pub fn execute_delete_plan_helper(
                 path: item.path.clone(),
                 status: DeletionStatus::SkippedMissing,
                 error: Some("Non-GitHub item skipped during github delete".to_string()),
-                blake3_hash: None,
+                sha512_hash: None,
                 bytes_freed: 0,
+                retention_class: item.retention_class,
                 reversibility: item.reversibility,
             }
         } else if let Some(target) = GithubTarget::parse(&item.path) {
@@ -301,8 +303,9 @@ pub fn execute_delete_plan_helper(
                         path: item.path.clone(),
                         status: DeletionStatus::Deleted,
                         error: None,
-                        blake3_hash: None,
+                        sha512_hash: None,
                         bytes_freed,
+                        retention_class: item.retention_class,
                         reversibility: item.reversibility,
                     }
                 }
@@ -317,8 +320,9 @@ pub fn execute_delete_plan_helper(
                         path: item.path.clone(),
                         status,
                         error: Some(err_str),
-                        blake3_hash: None,
+                        sha512_hash: None,
                         bytes_freed: 0,
+                        retention_class: item.retention_class,
                         reversibility: item.reversibility,
                     }
                 }
@@ -328,8 +332,9 @@ pub fn execute_delete_plan_helper(
                 path: item.path.clone(),
                 status: DeletionStatus::Failed,
                 error: Some("Invalid github:// URI".to_string()),
-                blake3_hash: None,
+                sha512_hash: None,
                 bytes_freed: 0,
+                retention_class: item.retention_class,
                 reversibility: item.reversibility,
             }
         };
@@ -549,6 +554,7 @@ pub fn discover_candidates(
                 kind: PlanItemKind::GithubRepo,
                 reason,
                 bytes: 0,
+                retention_class: crate::domain::retention::RetentionClass::ProtectedNever,
                 reversibility: Reversibility::Compensatable,
             });
             // If deleting the repo itself, we don't need to plan deleting its components
@@ -573,6 +579,8 @@ pub fn discover_candidates(
                                 run_days, run.number
                             ),
                             bytes: 0,
+                            retention_class:
+                                crate::domain::retention::RetentionClass::ProtectedNever,
                             reversibility: Reversibility::Compensatable,
                         });
                     }
@@ -623,6 +631,8 @@ pub fn discover_candidates(
                                         default_branch
                                     ),
                                     bytes: 0,
+                                    retention_class:
+                                        crate::domain::retention::RetentionClass::ProtectedNever,
                                     reversibility: Reversibility::Compensatable,
                                 });
                             }
@@ -661,6 +671,8 @@ pub fn discover_candidates(
                             kind: PlanItemKind::GithubRelease,
                             reason,
                             bytes: 0,
+                            retention_class:
+                                crate::domain::retention::RetentionClass::ProtectedNever,
                             reversibility: Reversibility::Compensatable,
                         });
                     } else {
@@ -683,6 +695,8 @@ pub fn discover_candidates(
                                         asset.name, asset_size_mb
                                     ),
                                     bytes: asset.size,
+                                    retention_class:
+                                        crate::domain::retention::RetentionClass::ProtectedNever,
                                     reversibility: Reversibility::Compensatable,
                                 });
                             }
@@ -711,6 +725,8 @@ pub fn discover_candidates(
                             kind: PlanItemKind::GithubCache,
                             reason: format!("Stale cache (inactive for > {} days)", cache_days),
                             bytes: cache.size_in_bytes,
+                            retention_class:
+                                crate::domain::retention::RetentionClass::ProtectedNever,
                             reversibility: Reversibility::Compensatable,
                         });
                     }
@@ -736,6 +752,8 @@ pub fn discover_candidates(
                             kind: PlanItemKind::GithubIssue,
                             reason: format!("Stale issue (inactive for > {} days)", issue_days),
                             bytes: 0,
+                            retention_class:
+                                crate::domain::retention::RetentionClass::ProtectedNever,
                             reversibility: Reversibility::Compensatable,
                         });
                     }
@@ -761,6 +779,8 @@ pub fn discover_candidates(
                             kind: PlanItemKind::GithubPr,
                             reason: format!("Stale pull request (inactive for > {} days)", pr_days),
                             bytes: 0,
+                            retention_class:
+                                crate::domain::retention::RetentionClass::ProtectedNever,
                             reversibility: Reversibility::Compensatable,
                         });
                     }

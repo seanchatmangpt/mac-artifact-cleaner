@@ -45,7 +45,7 @@ impl OclDatabase {
     ///     path: PathBuf::from("/tmp/proj/target"),
     ///     size: 1024,
     ///     modified: 0,
-    ///     blake3_hash: None,
+    ///     sha512_hash: None,
     ///     reason: "rust build artifact".to_string(),
     ///     last_seen: 0,
     /// };
@@ -71,7 +71,7 @@ impl OclDatabase {
     ///     path: PathBuf::from("/tmp/proj/target"),
     ///     size: 1024,
     ///     modified: 0,
-    ///     blake3_hash: None,
+    ///     sha512_hash: None,
     ///     reason: "rust build artifact".to_string(),
     ///     last_seen: 0,
     /// };
@@ -108,7 +108,7 @@ impl OclDatabase {
     ///     path: PathBuf::from("/tmp/proj/target"),
     ///     size: 1024,
     ///     modified: 0,
-    ///     blake3_hash: None,
+    ///     sha512_hash: None,
     ///     reason: "rust build artifact".to_string(),
     ///     last_seen: 0,
     /// })
@@ -139,7 +139,7 @@ impl OclDatabase {
     ///     path: PathBuf::from("/tmp/proj/target"),
     ///     size: 1024,
     ///     modified: 0,
-    ///     blake3_hash: None,
+    ///     sha512_hash: None,
     ///     reason: "rust build artifact".to_string(),
     ///     last_seen: 0,
     /// })

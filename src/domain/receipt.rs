@@ -3,7 +3,7 @@
 //! `DeletionReceipt` holds the *operational facts* of an execution — paths,
 //! statuses, bytes freed, and the volume free-space samples that the physical
 //! reality law ([`DeletionReceipt::verify`]) discharges. The *provenance seal*
-//! (the BLAKE3 rolling chain and its structural verification) is owned by
+//! (the SHA-512 rolling chain and its structural verification) is owned by
 //! affidavit and produced at the
 //! [`crate::domain::affidavit_integration`] seam — Pentecost no longer
 //! hand-rolls its own receipt chain.
@@ -39,7 +39,7 @@ pub struct DeletionResult {
     pub path: PathBuf,
     pub status: DeletionStatus,
     pub error: Option<String>,
-    pub blake3_hash: Option<String>,
+    pub sha512_hash: Option<String>,
     /// Physical bytes actually reclaimed by this deletion (the planned size on
     /// `Deleted`, 0 otherwise). Proves total reclaim in the receipt.
     #[serde(default)]
@@ -53,6 +53,12 @@ pub struct DeletionResult {
     /// fence value) keeps old receipts deserializable.
     #[serde(default)]
     pub reversibility: Reversibility,
+    /// The retention classification this item carried on the plan at
+    /// execution time (copied from `PlanItem::retention_class`), preserved
+    /// into the sealed receipt for the same reason as `reversibility`.
+    /// The fence default keeps old receipts deserializable fail-closed.
+    #[serde(default)]
+    pub retention_class: crate::domain::retention::RetentionClass,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -236,6 +242,82 @@ pub fn check_reclaim(
     }
 }
 
+/// Tolerant delta reconciliation (Fork B): does the measured free-space
+/// delta witness the claim of `freed_bytes` alone, or of `freed_bytes +
+/// snapshot_reclaimed` combined? Exact equality is unreachable (tmutil
+/// reports no snapshot byte counts), so the verdict is tolerance-based and
+/// only a delta that explains neither basis fails.
+///
+/// # Examples
+///
+/// ```
+/// use osx_clnr::domain::receipt::{reconcile_delta, ReconcileVerdict};
+///
+/// // Positive: delta >= freed x (1-tol) witnesses the freed basis.
+/// assert_eq!(
+///     reconcile_delta(10_000_000_000u64, 0, Some(100e9 as u64), Some(109.5e9 as u64), 0.10),
+///     ReconcileVerdict::Explained { basis: "freed".into() }
+/// );
+///
+/// // Positive: delta misses the freed basis but witnesses freed + snapshot
+/// // (tolerance applied to the combined claim).
+/// assert_eq!(
+///     reconcile_delta(10e9 as u64, 10e9 as u64, Some(100e9 as u64), Some(118.5e9 as u64), 0.10),
+///     ReconcileVerdict::Explained { basis: "freed+snapshot".into() }
+/// );
+///
+/// // Negative: missing volume samples -> NotApplicable (legacy receipts
+/// // without samples never fail verify on this gate).
+/// assert_eq!(
+///     reconcile_delta(10e9 as u64, 0, None, Some(109.5e9 as u64), 0.10),
+///     ReconcileVerdict::NotApplicable
+/// );
+///
+/// // Refusal: the delta explains neither basis -> Unexplained.
+/// assert_eq!(
+///     reconcile_delta(10e9 as u64, 10e9 as u64, Some(100e9 as u64), Some(100.5e9 as u64), 0.10),
+///     ReconcileVerdict::Unexplained
+/// );
+/// ```
+pub fn reconcile_delta(
+    freed_bytes: u64,
+    snapshot_reclaimed: u64,
+    available_before: Option<u64>,
+    available_after: Option<u64>,
+    tolerance: f64,
+) -> ReconcileVerdict {
+    let (Some(before), Some(after)) = (available_before, available_after) else {
+        return ReconcileVerdict::NotApplicable;
+    };
+    if freed_bytes == 0 && snapshot_reclaimed == 0 {
+        return ReconcileVerdict::Explained { basis: "nothing-claimed".into() };
+    }
+    let delta = (after as i128 - before as i128).max(0) as u64;
+    let tol = tolerance.clamp(0.0, 1.0);
+    let freed_basis = freed_bytes as f64 * (1.0 - tol);
+    let combined_basis = (freed_bytes + snapshot_reclaimed) as f64 * (1.0 - tol);
+    // Combined basis first: when snapshots contributed, a delta big enough
+    // to witness the combined claim must credit the snapshot release.
+    if snapshot_reclaimed > 0 && delta as f64 >= combined_basis {
+        ReconcileVerdict::Explained { basis: "freed+snapshot".into() }
+    } else if delta as f64 >= freed_basis {
+        ReconcileVerdict::Explained { basis: "freed".into() }
+    } else {
+        ReconcileVerdict::Unexplained
+    }
+}
+
+/// The verdict of [`reconcile_delta`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileVerdict {
+    /// No volume samples on the receipt — nothing to reconcile against.
+    NotApplicable,
+    /// The delta witnesses the claim: basis `freed` or `freed+snapshot`.
+    Explained { basis: String },
+    /// The delta explains neither basis — only this verdict fails verify.
+    Unexplained,
+}
+
 impl DeletionReceipt {
     /// Constructs a receipt from the operational facts of a deletion run.
     ///
@@ -248,9 +330,10 @@ impl DeletionReceipt {
     ///         path: "/tmp/proj/target".into(),
     ///         status: DeletionStatus::Deleted,
     ///         error: None,
-    ///         blake3_hash: None,
+    ///         sha512_hash: None,
     ///         bytes_freed: 1024,
     ///         reversibility: Default::default(),
+    ///         retention_class: Default::default(),
     ///     }],
     ///     Some(8_000_000_000),
     ///     Some(8_000_001_024),
@@ -296,9 +379,10 @@ impl DeletionReceipt {
     ///         path: "/nonexistent/path/aaa".into(),
     ///         status: DeletionStatus::SkippedMissing,
     ///         error: None,
-    ///         blake3_hash: None,
+    ///         sha512_hash: None,
     ///         bytes_freed: 2_000_000_000,
     ///         reversibility: Default::default(),
+    ///         retention_class: Default::default(),
     ///     }],
     ///     Some(8_000_000_000),
     ///     Some(10_000_000_000), // delta = +2_000_000_000 == claimed
@@ -316,9 +400,10 @@ impl DeletionReceipt {
     ///         path: "/nonexistent/path/bbb".into(),
     ///         status: DeletionStatus::SkippedMissing,
     ///         error: None,
-    ///         blake3_hash: None,
+    ///         sha512_hash: None,
     ///         bytes_freed: 2_000_000_000,
     ///         reversibility: Default::default(),
+    ///         retention_class: Default::default(),
     ///     }],
     ///     Some(5_000_000_000),
     ///     Some(5_000_000_000), // delta = 0, claim = 2 GB
@@ -352,7 +437,7 @@ impl DeletionReceipt {
     /// };
     /// let r = DeletionReceipt::new(0, 1_000, 2_000, vec![DeletionResult {
     ///     path: "/p/target".into(), status: DeletionStatus::Deleted, error: None,
-    ///     blake3_hash: None, bytes_freed: 0, reversibility: Default::default(),
+    ///     sha512_hash: None, bytes_freed: 0, reversibility: Default::default(), retention_class: Default::default(),
     /// }], None, None);
     ///
     /// // Positive: absent after deletion → consistent, no issues.
@@ -377,7 +462,7 @@ impl DeletionReceipt {
     /// // (the deleter follows links and never deletes one) → consistent.
     /// let skipped = DeletionReceipt::new(0, 1_000, 2_000, vec![DeletionResult {
     ///     path: "/wt/x/node_modules".into(), status: DeletionStatus::SkippedMissing, error: None,
-    ///     blake3_hash: None, bytes_freed: 0, reversibility: Default::default(),
+    ///     sha512_hash: None, bytes_freed: 0, reversibility: Default::default(), retention_class: Default::default(),
     /// }], None, None);
     /// let link = skipped.verify_with(None, &|_| PathObservation::Present { born_unix: Some(500), is_symlink: true });
     /// assert!(link.is_consistent && link.issues.is_empty());
@@ -407,7 +492,7 @@ impl DeletionReceipt {
     /// };
     /// let r = DeletionReceipt::new(0, 1_000, 2_000, vec![DeletionResult {
     ///     path: "/p/target".into(), status: DeletionStatus::Deleted, error: None,
-    ///     blake3_hash: None, bytes_freed: 2_000_000_000, reversibility: Default::default(),
+    ///     sha512_hash: None, bytes_freed: 2_000_000_000, reversibility: Default::default(), retention_class: Default::default(),
     /// }], Some(5_000_000_000), Some(5_000_000_000)); // claimed 2 GB, delta 0
     /// let absent = |_: &std::path::Path| PathObservation::Absent;
     ///

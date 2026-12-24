@@ -103,6 +103,7 @@ fn live_build_process_cwd_excludes_its_target_dir() {
         reason: "rust target".into(),
         bytes: 1,
         reversibility: Reversibility::Reversible,
+        retention_class: Default::default(),
     };
     let (kept, excluded) =
         exclude_live_cwds(vec![item(busy.join("target")), item(idle.join("target"))], &cwds);

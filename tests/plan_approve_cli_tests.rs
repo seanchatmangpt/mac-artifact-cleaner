@@ -39,9 +39,10 @@ fn write_unapproved_plan(path: &PathBuf, reversibility: &str) {
     {{
       "path": "/tmp/plan-approve-cli-test/target",
       "kind": "dir",
-      "reason": "rust target",
+      "reason": "trivial test item",
       "bytes": 1024,
-      "reversibility": "{reversibility}"
+      "reversibility": "{reversibility}",
+      "retention_class": "stale_regenerable"
     }}
   ],
   "exclusions": [],

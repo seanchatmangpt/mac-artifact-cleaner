@@ -1,6 +1,6 @@
 //! Plan CLI noun implementation.
 
-use std::{os::unix::fs::MetadataExt, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, os::unix::fs::MetadataExt, path::PathBuf, sync::Arc};
 
 use clap::Subcommand;
 use dashmap::DashMap;
@@ -12,6 +12,7 @@ use crate::{
         audit::Stats,
         dcm::{classify_reversibility_at, Reversibility},
         plan::{DeletionPlan, PlanItem, PlanItemKind},
+        retention::{classify_retention, RetentionClass},
         tool_roots::build_tool_root_defs,
     },
     integration::{
@@ -67,6 +68,14 @@ pub enum PlanAction {
         /// written plan file before it hits disk.
         #[arg(long)]
         redact: bool,
+        /// File-level age gate (opt-in): every File/Dir item must prove its
+        /// newest inner-file mtime sits outside the `--ignore-recent-hours`
+        /// window, else it is dropped from the plan with a printed reason
+        /// (None = unprovable → dropped, fail-closed). The dir-level gate
+        /// cannot see a fresh file inside an old tree; this one can. The
+        /// unattended tick always passes this flag.
+        #[arg(long)]
+        verify_file_age: bool,
     },
     /// Inspect a built deletion plan
     Inspect {
@@ -94,6 +103,12 @@ pub enum PlanAction {
         /// forces the caller to have actually looked before signing.
         #[arg(long)]
         acknowledge_unknown_reversibility: bool,
+        /// Required to approve a plan containing any human-decision or
+        /// protected-never retention item (the never-nominate law's signature
+        /// fence, mirroring the reversibility fence above and the MCP
+        /// `plan_approve` tool). `plan inspect` lists exactly these items.
+        #[arg(long)]
+        acknowledge_retention: bool,
         /// Required: this command signs the plan for real deletion.
         #[arg(long)]
         yes: bool,
@@ -118,6 +133,7 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             include_global_caches,
             verbose,
             redact,
+            verify_file_age,
         } => {
             let include_tmp =
                 if root.is_empty() { !no_tmp_dirs } else { include_tmp_dirs && !no_tmp_dirs };
@@ -325,6 +341,12 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
                         reason: c.reason.clone(),
                         bytes,
                         reversibility,
+                        retention_class: classify_retention(
+                            kind,
+                            &c.reason,
+                            &c.path,
+                            &HashSet::new(),
+                        ),
                     }
                 })
                 .collect();
@@ -346,6 +368,55 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             items.retain(|i| {
                 i.bytes > 0 || !matches!(i.kind, PlanItemKind::File | PlanItemKind::Dir)
             });
+
+            // Opt-in file-level age gate (the tick always passes this flag):
+            // the dir-level `--ignore-recent-hours` gate sees only the tree's
+            // own mtime, so a stale-named dir hiding a fresh file would pass
+            // it. When `--verify-file-age` is set, each File/Dir item must
+            // prove its newest inner-file mtime sits strictly outside the
+            // recent window; unreadable mtimes fail closed (dropped).
+            if verify_file_age {
+                let now_unix = chrono::Utc::now().timestamp();
+                let cutoff = now_unix - (ignore_recent_hours as i64).saturating_mul(3600);
+                let (fs_items, github_items): (Vec<PlanItem>, Vec<PlanItem>) = items
+                    .into_iter()
+                    .partition(|i| matches!(i.kind, PlanItemKind::File | PlanItemKind::Dir));
+                let mtimes: Vec<Option<i64>> = fs_items
+                    .par_iter()
+                    .map(|i| {
+                        crate::integration::tmp_roots::newest_mtime_recursive(&i.path, Some(cutoff))
+                    })
+                    .collect();
+                let (kept, excluded) = crate::domain::pressure::exclude_recent(
+                    fs_items,
+                    &mtimes,
+                    now_unix,
+                    ignore_recent_hours.saturating_mul(3600),
+                );
+                for (item, newest) in excluded
+                    .iter()
+                    .zip(mtimes.iter().copied().filter(|m| !matches!(m, Some(mv) if *mv < cutoff)))
+                {
+                    match newest {
+                        Some(m) => println!(
+                            "dropped: {} — newest file modified {} ({} h ago), inside \
+                             --ignore-recent-hours={} window",
+                            item.path.display(),
+                            chrono::DateTime::from_timestamp(m, 0)
+                                .map(|t| t.to_rfc3339())
+                                .unwrap_or_else(|| m.to_string()),
+                            (now_unix - m) / 3600,
+                            ignore_recent_hours
+                        ),
+                        None => println!(
+                            "dropped: {} — newest inner mtime unreadable; unprovable \
+                             freshness is not deletable (fail-closed)",
+                            item.path.display()
+                        ),
+                    }
+                }
+                items = kept.into_iter().chain(github_items).collect();
+            }
 
             // Largest reclaim first — both for the printed preview and so deletion
             // tackles the biggest wins before any I/O errors can interrupt it.
@@ -427,10 +498,11 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             } else {
                 for item in &plan_data.items {
                     println!(
-                        "  • [{:?}] {:>10}  ({}) {} - {}",
+                        "  • [{:?}] {:>10}  ({}/{}) {} - {}",
                         item.kind,
                         human_bytes(item.bytes),
                         item.reversibility.label(),
+                        item.retention_class.label(),
                         item.path.display(),
                         item.reason
                     );
@@ -458,10 +530,38 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
                         irreversible, unknown
                     );
                 }
+
+                // Retention review (same posture as DCM §5: silent pruning is
+                // forbidden): human-decision/protected-never items are never
+                // dropped from the plan, but they are surfaced explicitly so a
+                // reviewer sees the never-nominate-law hits before approving.
+                let human_decision = plan_data
+                    .items
+                    .iter()
+                    .filter(|i| i.retention_class == RetentionClass::HumanDecision)
+                    .count();
+                let protected = plan_data
+                    .items
+                    .iter()
+                    .filter(|i| i.retention_class == RetentionClass::ProtectedNever)
+                    .count();
+                if human_decision > 0 || protected > 0 {
+                    println!(
+                        "  ⚠ Retention review: {} human-decision, {} protected-never — the tick may never delete these; approval demands --acknowledge-retention",
+                        human_decision, protected
+                );
+                }
             }
             println!("==================================================");
         }
-        PlanAction::Approve { plan, approver, reason, acknowledge_unknown_reversibility, yes } => {
+        PlanAction::Approve {
+            plan,
+            approver,
+            reason,
+            acknowledge_unknown_reversibility,
+            acknowledge_retention,
+            yes,
+        } => {
             if !yes {
                 anyhow::bail!(
                     "Refusing to approve without --yes — this signs the plan for real deletion. \
@@ -492,6 +592,28 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
                     non_reversible.len(),
                     plan.display(),
                     non_reversible.join(", ")
+                );
+            }
+
+            // Same fence, retention edition: a plan with any HumanDecision/
+            // ProtectedNever item requires an explicit acknowledgement so an
+            // unattended caller cannot sign past the never-nominate law.
+            // The tick never trips this fence: WI 5's tick gate filters
+            // retention classes BEFORE approval.
+            let retention_gated: Vec<String> = plan_data
+                .items
+                .iter()
+                .filter(|i| i.retention_class.requires_acknowledgement())
+                .map(|i| format!("{} [{}]", i.path.display(), i.retention_class.label()))
+                .collect();
+            if !retention_gated.is_empty() && !acknowledge_retention {
+                anyhow::bail!(
+                    "plan contains {} item(s) classified human-decision or protected-never; \
+                     review with `oclnr plan inspect --plan {}`, then re-run with \
+                     --acknowledge-retention to proceed. Items: {}",
+                    retention_gated.len(),
+                    plan.display(),
+                    retention_gated.join(", ")
                 );
             }
 

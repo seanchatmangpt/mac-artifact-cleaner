@@ -290,14 +290,14 @@ fn refuses_advisory_downgrade() {
 fn refuses_stale_lock_below_manifest_requirement() {
     let mut pkgs = admit_lock(&real_lock()).unwrap();
     let reqs = manifest_requirements(&real_manifest());
-    let req = reqs["blake3"];
-    assert_eq!(req, (1, 8, 5));
-    for p in pkgs.iter_mut().filter(|p| p.name == "blake3") {
-        p.version = (1, 8, 4);
-        p.raw_version = "1.8.4".into();
+    let req = reqs["sha2"];
+    assert_eq!(req, (0, 10, 0));
+    for p in pkgs.iter_mut().filter(|p| p.name == "sha2") {
+        p.version = (0, 9, 0);
+        p.raw_version = "0.9.0".into();
     }
     let err = admit_against_manifest(&pkgs, &reqs).unwrap_err();
-    assert!(err.starts_with("stale lock: blake3"), "{err}");
+    assert!(err.starts_with("stale lock: sha2"), "{err}");
 }
 
 #[test]
