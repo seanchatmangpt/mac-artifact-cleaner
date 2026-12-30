@@ -274,7 +274,7 @@ impl Admit for DeletionPlanAdjudicator {
 /// // Refusal: an attacker who can only write the plan file hand-computes
 /// // the plain content hash offline (no HMAC signature) and forges an
 /// // approval block with it — the exact attack the verifier demonstrated.
-/// let forged_hash = plan.content_hash();
+/// let forged_hash = plan.content_hash().unwrap();
 /// plan.approval = Some(PlanApproval {
 ///     approver: "attacker".to_string(),
 ///     approval_reason: "self-approved".to_string(),
@@ -286,7 +286,7 @@ impl Admit for DeletionPlanAdjudicator {
 ///
 /// // Positive: freshly approved (via `sign_approval` with the real secret),
 /// // untampered plan is accepted.
-/// plan.approval = Some(plan.sign_approval(secret, "alice", "cleanup"));
+/// plan.approval = Some(plan.sign_approval(secret, "alice", "cleanup").unwrap());
 /// assert!(require_plan_approved(&plan, secret).is_ok());
 ///
 /// // Refusal: an item substituted into the plan after signing (the exact

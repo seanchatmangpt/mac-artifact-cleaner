@@ -13,6 +13,13 @@ use crate::domain::github::{
 pub trait CommandExecutor: Send + Sync {
     /// Executes a program with the given arguments.
     fn execute(&self, program: &str, args: &[&str]) -> io::Result<Output>;
+
+    /// Prompts the user for interactive confirmation.
+    ///
+    /// Non-interactive or mock executors default to `Ok(false)` (fail-closed).
+    fn confirm(&self, _prompt: &str) -> anyhow::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Production implementation of `CommandExecutor` running system processes.
@@ -21,6 +28,14 @@ pub struct RealCommandExecutor;
 impl CommandExecutor for RealCommandExecutor {
     fn execute(&self, program: &str, args: &[&str]) -> io::Result<Output> {
         std::process::Command::new(program).args(args).output()
+    }
+
+    fn confirm(&self, prompt: &str) -> anyhow::Result<bool> {
+        dialoguer::Confirm::new()
+            .with_prompt(prompt)
+            .default(false)
+            .interact()
+            .map_err(|e| anyhow::anyhow!("confirmation prompt failed: {e}"))
     }
 }
 
@@ -303,6 +318,7 @@ pub fn delete_release_asset(
 pub struct MockCommandExecutor {
     pub calls: std::sync::Mutex<Vec<Vec<String>>>,
     pub responses: std::sync::Mutex<std::collections::HashMap<String, (i32, String, String)>>,
+    pub confirm_response: std::sync::Mutex<bool>,
 }
 
 impl Default for MockCommandExecutor {
@@ -316,7 +332,12 @@ impl MockCommandExecutor {
         Self {
             calls: std::sync::Mutex::new(Vec::new()),
             responses: std::sync::Mutex::new(std::collections::HashMap::new()),
+            confirm_response: std::sync::Mutex::new(false),
         }
+    }
+
+    pub fn set_confirm(&self, allow: bool) {
+        *self.confirm_response.lock().unwrap() = allow;
     }
 
     pub fn add_response(
@@ -340,6 +361,13 @@ impl MockCommandExecutor {
 }
 
 impl CommandExecutor for MockCommandExecutor {
+    fn confirm(&self, _prompt: &str) -> anyhow::Result<bool> {
+        self.confirm_response
+            .lock()
+            .map(|guard| *guard)
+            .map_err(|e| anyhow::anyhow!("mock confirm lock poisoned: {e}"))
+    }
+
     fn execute(&self, program: &str, args: &[&str]) -> io::Result<Output> {
         let args_vec: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         self.calls
@@ -374,5 +402,22 @@ impl CommandExecutor for MockCommandExecutor {
                 format!("No mock response registered for: {}", key),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommandExecutor, MockCommandExecutor};
+
+    #[test]
+    fn mock_command_executor_confirm_defaults_to_false_and_is_configurable() {
+        let mock = MockCommandExecutor::new();
+        assert!(!mock.confirm("Delete?").unwrap());
+
+        mock.set_confirm(true);
+        assert!(mock.confirm("Delete?").unwrap());
+
+        mock.set_confirm(false);
+        assert!(!mock.confirm("Delete?").unwrap());
     }
 }

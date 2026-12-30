@@ -456,7 +456,7 @@ mod tests {
         // Physical allocation of a real (non-sparse-in-test) file is at least
         // its logical size, rounded up to block boundaries.
         assert!(fp.docker_raw_physical_bytes >= 4096);
-        assert!(fp.docker_raw_physical_bytes % 512 == 0);
+        assert!(fp.docker_raw_physical_bytes.is_multiple_of(512));
     }
 
     #[test]

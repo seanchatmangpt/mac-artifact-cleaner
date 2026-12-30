@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use anyhow::Context as _;
 use clap::Subcommand;
 
 use crate::domain::{
@@ -77,14 +78,11 @@ pub fn handle(action: ReceiptAction) -> anyhow::Result<()> {
             // (or the receipt it was sealed from) must surface as a
             // chain_integrity failure rather than being silently ignored.
             let affidavit_path = receipt.with_extension("affidavit.json");
-            let stored_chain_hash = std::fs::read_to_string(&affidavit_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v.get("chain_hash").and_then(|h| h.as_str().map(str::to_string)));
+            let stored = read_stored_chain_hash(&affidavit_path)?;
             let verdict = affidavit::verify_chain_hash(
                 verdict,
                 affidavit_receipt.chain_hash.as_hex(),
-                stored_chain_hash.as_deref(),
+                Some(stored.as_str()),
             );
             print_verdict(&verdict);
 
@@ -219,31 +217,48 @@ pub fn handle(action: ReceiptAction) -> anyhow::Result<()> {
             // affidavit file was hand-edited after the original seal, and
             // must reject rather than silently re-certifying the tamper.
             let canonical_affidavit_path = receipt.with_extension("affidavit.json");
-            let stored_chain_hash = std::fs::read_to_string(&canonical_affidavit_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v.get("chain_hash").and_then(|h| h.as_str().map(str::to_string)));
-            let verdict = affidavit::verify_chain_hash(
-                verdict,
-                affidavit_receipt.chain_hash.as_hex(),
-                stored_chain_hash.as_deref(),
-            );
+            let stored_chain_hash: Option<String> = if out.is_some() {
+                match std::fs::read_to_string(&canonical_affidavit_path) {
+                    Ok(raw) => Some(parse_stored_chain_hash(&raw, &canonical_affidavit_path)?),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => {
+                        return Err(e).with_context(|| {
+                            format!(
+                                "failed to read affidavit sidecar {}",
+                                canonical_affidavit_path.display()
+                            )
+                        });
+                    }
+                }
+            } else {
+                Some(read_stored_chain_hash(&canonical_affidavit_path)?)
+            };
+            let verdict = match stored_chain_hash.as_deref() {
+                Some(stored) => affidavit::verify_chain_hash(
+                    verdict,
+                    affidavit_receipt.chain_hash.as_hex(),
+                    Some(stored),
+                ),
+                // Initial bootstrap minting (`out.is_some()` and no canonical
+                // sidecar exists yet): skip chain-hash comparison while still
+                // enforcing the base `verdict.accepted` from `certify`.
+                None => verdict,
+            };
 
             println!("Certifying affidavit provenance for: {}", receipt.display());
             println!(" Chain hash (core/v1): {}", affidavit_receipt.chain_hash);
-            println!(" Content address: {}", affidavit::content_address(&affidavit_receipt));
+            println!(" Content address: {}", affidavit::content_address(&affidavit_receipt)?);
             println!(" Events: {}", affidavit_receipt.events.len());
             print_verdict(&verdict);
 
-            if let Some(out_path) = out {
-                // Persist canonical (sorted-key) JSON so the receipt is
-                // byte-stable and re-verifiable by upstream `affi verify`.
-                let bytes = affidavit::serialize_receipt(&affidavit_receipt);
-                std::fs::write(&out_path, &bytes)?;
-                println!("\nAffidavit receipt written to: {}", out_path.display());
-            }
-
             if verdict.accepted {
+                if let Some(out_path) = out {
+                    // Persist canonical (sorted-key) JSON so the receipt is
+                    // byte-stable and re-verifiable by upstream `affi verify`.
+                    let bytes = affidavit::serialize_receipt(&affidavit_receipt)?;
+                    std::fs::write(&out_path, &bytes)?;
+                    println!("\nAffidavit receipt written to: {}", out_path.display());
+                }
                 Ok(())
             } else {
                 anyhow::bail!(
@@ -253,6 +268,24 @@ pub fn handle(action: ReceiptAction) -> anyhow::Result<()> {
             }
         }
     }
+}
+
+/// Parse and extract the stored `chain_hash` string from a JSON affidavit sidecar.
+fn parse_stored_chain_hash(raw: &str, path: &std::path::Path) -> anyhow::Result<String> {
+    let val: serde_json::Value = serde_json::from_str(raw)
+        .with_context(|| format!("corrupt JSON in affidavit sidecar {}", path.display()))?;
+    match val.get("chain_hash") {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(other) => anyhow::bail!("non-string chain_hash in {} (got {})", path.display(), other),
+        None => anyhow::bail!("missing chain_hash in {}", path.display()),
+    }
+}
+
+/// Read and extract the stored `chain_hash` from an affidavit sidecar file.
+fn read_stored_chain_hash(path: &std::path::Path) -> anyhow::Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read affidavit sidecar {}", path.display()))?;
+    parse_stored_chain_hash(&raw, path)
 }
 
 /// Render an affidavit [`Verdict`](crate::domain::affidavit::Verdict) as a

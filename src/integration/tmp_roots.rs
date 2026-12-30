@@ -522,6 +522,8 @@ mod tests {
         assert_eq!(rc, 0, "test failed to acquire flock (errno {})", unsafe { *libc::__error() });
         assert!(cargo_lock_held(&dir), "held flock must be detected");
 
+        let urc = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) };
+        assert_eq!(urc, 0, "test failed to release flock (errno {})", unsafe { *libc::__error() });
         drop(holder);
         assert!(!cargo_lock_held(&dir), "released flock must return false");
     }

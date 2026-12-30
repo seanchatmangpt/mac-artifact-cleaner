@@ -184,7 +184,7 @@ impl DeletionPlan {
     /// );
     ///
     /// // Positive: hash is deterministic for identical content.
-    /// assert_eq!(plan.content_hash(), plan.content_hash());
+    /// assert_eq!(plan.content_hash().unwrap(), plan.content_hash().unwrap());
     ///
     /// // Negative: appending an item (tampering) changes the hash.
     /// let mut tampered = plan.clone();
@@ -196,13 +196,14 @@ impl DeletionPlan {
     ///     reversibility: Reversibility::Unknown,
     ///     retention_class: Default::default(),
     /// });
-    /// assert_ne!(plan.content_hash(), tampered.content_hash());
+    /// assert_ne!(plan.content_hash().unwrap(), tampered.content_hash().unwrap());
     /// ```
-    pub fn content_hash(&self) -> String {
+    pub fn content_hash(&self) -> Result<String, String> {
         let mut unsigned = self.clone();
         unsigned.approval = None;
-        let bytes = serde_json::to_vec(&unsigned).unwrap_or_default();
-        hash_bytes(&bytes)
+        let bytes = serde_json::to_vec(&unsigned)
+            .map_err(|e| format!("failed to serialize deletion plan for hashing: {e}"))?;
+        Ok(hash_bytes(&bytes))
     }
 
     /// Produces a [`PlanApproval`] for this plan's *current* content,
@@ -233,7 +234,7 @@ impl DeletionPlan {
     ///     vec![],
     /// );
     ///
-    /// let approval = plan.sign_approval(b"real-secret", "alice", "cleanup");
+    /// let approval = plan.sign_approval(b"real-secret", "alice", "cleanup").unwrap();
     /// let mut signed = plan.clone();
     /// signed.approval = Some(approval);
     /// assert!(signed.verify_approval(b"real-secret").is_ok());
@@ -247,18 +248,18 @@ impl DeletionPlan {
         secret: &[u8],
         approver: &str,
         approval_reason: &str,
-    ) -> PlanApproval {
-        let plan_hash = self.content_hash();
+    ) -> Result<PlanApproval, String> {
+        let plan_hash = self.content_hash()?;
         let signing_input = PlanApproval::signing_input(&plan_hash, approver, approval_reason);
         let hmac_signature = hmac_sha256_hex(secret, &signing_input);
         let approved_at_unix = chrono::Utc::now().timestamp();
-        PlanApproval {
+        Ok(PlanApproval {
             approver: approver.to_string(),
             approval_reason: approval_reason.to_string(),
             approved_at_unix,
             plan_hash,
             hmac_signature,
-        }
+        })
     }
 
     /// Verifies that this plan carries an approval whose recorded
@@ -305,7 +306,7 @@ impl DeletionPlan {
     /// // know `secret`, hand-computes the *plain* content hash (exactly the
     /// // forgery the verifier demonstrated) and writes it in as `plan_hash`
     /// // with an empty/guessed `hmac_signature`. This must be rejected.
-    /// let forged_hash = plan.content_hash();
+    /// let forged_hash = plan.content_hash().unwrap();
     /// plan.approval = Some(PlanApproval {
     ///     approver: "attacker".to_string(),
     ///     approval_reason: "self-approved".to_string(),
@@ -317,7 +318,7 @@ impl DeletionPlan {
     ///
     /// // Positive: a real signature produced by `sign_approval` with the
     /// // correct secret verifies.
-    /// let approval = plan.sign_approval(secret, "alice", "cleanup");
+    /// let approval = plan.sign_approval(secret, "alice", "cleanup").unwrap();
     /// plan.approval = Some(approval);
     /// assert!(plan.verify_approval(secret).is_ok());
     ///
@@ -335,7 +336,7 @@ impl DeletionPlan {
         match &self.approval {
             None => Err("plan has not been approved via plan_approve".to_string()),
             Some(approval) => {
-                let expected_hash = self.content_hash();
+                let expected_hash = self.content_hash()?;
                 if approval.plan_hash != expected_hash {
                     return Err("plan approval does not match plan content — the plan was \
                                 modified after approval and must be re-approved"
@@ -518,4 +519,66 @@ pub fn partition_nested_items(items: Vec<PlanItem>) -> (Vec<PlanItem>, Vec<PlanI
     items.into_iter().partition(|item| {
         !all_paths.iter().any(|other| other != &item.path && item.path.starts_with(other))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_plan(path: PathBuf) -> DeletionPlan {
+        DeletionPlan::new(
+            vec![PathBuf::from("/Users/user")],
+            false,
+            true,
+            vec![PlanItem {
+                path,
+                kind: PlanItemKind::Dir,
+                reason: "rust target".to_string(),
+                bytes: 0,
+                reversibility: Reversibility::Unknown,
+                retention_class: Default::default(),
+            }],
+            vec![],
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_hash_fails_closed_on_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let non_utf8 = PathBuf::from(std::ffi::OsString::from_vec(vec![0xFF]));
+        let plan = sample_plan(non_utf8);
+        let err = plan.content_hash().unwrap_err();
+        assert!(err.contains("failed to serialize deletion plan for hashing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sign_and_verify_fail_closed_on_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let non_utf8 = PathBuf::from(std::ffi::OsString::from_vec(vec![0xFF]));
+        let mut plan = sample_plan(non_utf8);
+
+        assert!(plan.sign_approval(b"real-secret", "alice", "cleanup").is_err());
+
+        plan.approval = Some(PlanApproval {
+            approver: "alice".to_string(),
+            approval_reason: "cleanup".to_string(),
+            approved_at_unix: 0,
+            plan_hash: "0".repeat(128),
+            hmac_signature: "0".repeat(64),
+        });
+        let err = plan.verify_approval(b"real-secret").unwrap_err();
+        assert!(err.contains("failed to serialize deletion plan for hashing"));
+    }
+
+    #[test]
+    fn content_hash_returns_ok_sha512_hex_for_valid_plan() {
+        let plan = sample_plan(PathBuf::from("/Users/user/dev/project/target"));
+        let h = plan.content_hash().expect("valid plan should hash cleanly");
+        assert_eq!(h.len(), 128);
+        assert_ne!(h, hash_bytes(b""));
+    }
 }

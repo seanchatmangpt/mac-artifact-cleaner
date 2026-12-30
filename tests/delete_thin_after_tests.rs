@@ -38,7 +38,7 @@ fn write_plan(root: &std::path::Path, plan_path: &std::path::Path) -> PathBuf {
         retention_class: Default::default(),
     }];
     let mut plan = DeletionPlan::new(vec![root.to_path_buf()], false, false, items, vec![]);
-    plan.approval = Some(plan.sign_approval(TEST_SECRET, "test", "thin-after fixture"));
+    plan.approval = Some(plan.sign_approval(TEST_SECRET, "test", "thin-after fixture").unwrap());
     fs::write(plan_path, serde_json::to_string_pretty(&plan).unwrap()).unwrap();
     victim
 }

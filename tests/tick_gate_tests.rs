@@ -79,7 +79,7 @@ fn ledger(home: &Path) -> serde_json::Value {
 }
 
 /// Huge min-stale floor: the tick observes (drift sample appended), then
-/// NOOPs below the floor — nothing is deleted, the target is intact, and the
+/// no-ops below the floor — nothing is deleted, the target is intact, and the
 /// ledger lands one standing=noop line.
 #[test]
 fn huge_min_stale_noops_and_target_intact() {
@@ -107,7 +107,7 @@ fn huge_min_stale_noops_and_target_intact() {
 /// Seeded drifting series (8 flat samples 50 GiB above real free space; the
 /// tick's own sample lands far below the I-chart LCL): the tick escalates —
 /// `escalated: true`, a signal label, and the cap tightened below the
-/// configured cap — recorded in the ledger even though the run then NOOPs on
+/// configured cap — recorded in the ledger even though the run then no-ops on
 /// the min-stale floor.
 #[test]
 fn drift_signal_escalates_and_tightens_cap() {
@@ -147,13 +147,13 @@ fn drift_signal_escalates_and_tightens_cap() {
         tightened > 0.0 && tightened < rec["max_reclaim_gb"].as_f64().unwrap(),
         "tightened cap below configured cap: {rec}"
     );
-    assert_eq!(rec["standing"], "noop", "min-stale floor still NOOPs after escalation");
+    assert_eq!(rec["standing"], "noop", "min-stale floor still no-ops after escalation");
 }
 
 /// The retention fence holds inside a gated run: a stale target under
 /// `fmam/` (protected-never, N09-class path) is dropped by the tick's
 /// retention filter and printed as deferred, while an eligible sibling
-/// remains planned — and neither path is touched (the floor NOOPs the run).
+/// remains planned — and neither path is touched (the floor no-ops the run).
 #[test]
 fn retention_fence_holds_in_gated_run() {
     let home = TempDir::new().unwrap();

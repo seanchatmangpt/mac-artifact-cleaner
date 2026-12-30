@@ -131,6 +131,9 @@ pub struct DiskPressureCheck {
 /// [`crate::integration::fs::volume_space`] and returns an inert result —
 /// callers decide whether/how to act on `under_pressure`.
 pub fn check_disk_pressure(mount: &Path, threshold_gb: f64) -> anyhow::Result<DiskPressureCheck> {
+    if !threshold_gb.is_finite() || threshold_gb < 0.0 {
+        anyhow::bail!("invalid threshold_gb: {threshold_gb}");
+    }
     let vs = volume_space(mount)?;
     let free_gb = vs.available as f64 / BYTES_PER_GB;
     Ok(DiskPressureCheck { free_gb, threshold_gb, under_pressure: free_gb < threshold_gb })
@@ -139,5 +142,8 @@ pub fn check_disk_pressure(mount: &Path, threshold_gb: f64) -> anyhow::Result<Di
 /// Runs [`check_disk_pressure`] and returns the result. Does not display a
 /// banner; the caller logs the outcome.
 pub fn check_and_notify(mount: &Path, threshold_gb: f64) -> anyhow::Result<DiskPressureCheck> {
+    if mount.as_os_str().is_empty() {
+        anyhow::bail!("mount path cannot be empty");
+    }
     check_disk_pressure(mount, threshold_gb)
 }

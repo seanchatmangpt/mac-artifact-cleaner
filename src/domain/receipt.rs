@@ -8,7 +8,7 @@
 //! [`crate::domain::affidavit_integration`] seam — Pentecost no longer
 //! hand-rolls its own receipt chain.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -416,6 +416,16 @@ impl DeletionReceipt {
     ///     .any(|i| i.issue_type == IssueType::BytesFreedMismatch));
     /// ```
     pub fn verify(&self, plan: Option<&crate::domain::plan::DeletionPlan>) -> VerificationReport {
+        // Precondition fast-path: an offline v1 receipt with valid timestamps
+        // and no plan or result entries has nothing to observe or reconcile.
+        let timestamps_valid = self.execution_record.execution_completed_unix
+            >= self.execution_record.execution_started_unix;
+        let nothing_to_reconcile =
+            self.execution_record.results.is_empty() && plan.is_none_or(|p| p.items.is_empty());
+        if self.execution_record.version == 1 && timestamps_valid && nothing_to_reconcile {
+            return VerificationReport { is_consistent: true, issues: Vec::new() };
+        }
+        // Offline verification treats every path as absent on disk.
         self.verify_with(plan, &|_| PathObservation::Absent)
     }
 
@@ -476,6 +486,15 @@ impl DeletionReceipt {
         plan: Option<&crate::domain::plan::DeletionPlan>,
         observe: &dyn Fn(&std::path::Path) -> PathObservation,
     ) -> VerificationReport {
+        // Precondition fast-path: a v1 receipt with valid timestamps and no
+        // plan or result entries needs no path observation or snapshot lookup.
+        let timestamps_valid = self.execution_record.execution_completed_unix
+            >= self.execution_record.execution_started_unix;
+        let nothing_to_reconcile =
+            self.execution_record.results.is_empty() && plan.is_none_or(|p| p.items.is_empty());
+        if self.execution_record.version == 1 && timestamps_valid && nothing_to_reconcile {
+            return VerificationReport { is_consistent: true, issues: Vec::new() };
+        }
         self.verify_with_context(plan, observe, false)
     }
 
@@ -505,6 +524,53 @@ impl DeletionReceipt {
     /// let bare = r.verify_with_context(None, &absent, false);
     /// assert!(!bare.is_consistent);
     /// assert_eq!(bare.issues[0].issue_type, IssueType::BytesFreedMismatch);
+    ///
+    /// // Refusal: equal-length multiset skew ([A, A, B] vs [A, B, B]) is
+    /// // caught per path occurrence (MissingPlanItem for A, ExtraReceiptItem for B).
+    /// use osx_clnr::domain::dcm::Reversibility;
+    /// use osx_clnr::domain::plan::{DeletionPlan, PlanItem, PlanItemKind};
+    /// let mk_item = |p: &str| PlanItem {
+    ///     path: p.into(),
+    ///     kind: PlanItemKind::Dir,
+    ///     reason: "test".into(),
+    ///     bytes: 0,
+    ///     reversibility: Reversibility::Reversible,
+    ///     retention_class: Default::default(),
+    /// };
+    /// let mk_res = |p: &str| DeletionResult {
+    ///     path: p.into(),
+    ///     status: DeletionStatus::Deleted,
+    ///     error: None,
+    ///     sha512_hash: None,
+    ///     bytes_freed: 0,
+    ///     reversibility: Default::default(),
+    ///     retention_class: Default::default(),
+    /// };
+    /// let skewed_plan = DeletionPlan::new(
+    ///     vec!["/p".into()],
+    ///     false,
+    ///     false,
+    ///     vec![mk_item("/p/a"), mk_item("/p/a"), mk_item("/p/b")],
+    ///     vec![],
+    /// );
+    /// let skewed_receipt = DeletionReceipt::new(
+    ///     skewed_plan.created_unix,
+    ///     1_000,
+    ///     2_000,
+    ///     vec![mk_res("/p/a"), mk_res("/p/b"), mk_res("/p/b")],
+    ///     None,
+    ///     None,
+    /// );
+    /// let skew = skewed_receipt.verify_with_context(Some(&skewed_plan), &absent, false);
+    /// assert!(!skew.is_consistent);
+    /// assert!(skew
+    ///     .issues
+    ///     .iter()
+    ///     .any(|i| i.issue_type == IssueType::MissingPlanItem && i.path == std::path::Path::new("/p/a")));
+    /// assert!(skew
+    ///     .issues
+    ///     .iter()
+    ///     .any(|i| i.issue_type == IssueType::ExtraReceiptItem && i.path == std::path::Path::new("/p/b")));
     /// ```
     pub fn verify_with_context(
         &self,
@@ -577,23 +643,56 @@ impl DeletionReceipt {
         }
 
         if let Some(p) = plan {
+            let mut plan_counts: BTreeMap<&PathBuf, usize> = BTreeMap::new();
             for item in &p.items {
-                if !self.execution_record.results.iter().any(|r| r.path == item.path) {
-                    issues.push(VerificationIssue {
-                        path: item.path.clone(),
-                        issue_type: IssueType::MissingPlanItem,
-                        message: "Plan item is missing from execution receipt".to_string(),
-                    });
+                *plan_counts.entry(&item.path).or_insert(0) += 1;
+            }
+            let mut receipt_counts: BTreeMap<&PathBuf, usize> = BTreeMap::new();
+            for result in &self.execution_record.results {
+                *receipt_counts.entry(&result.path).or_insert(0) += 1;
+            }
+
+            for (&path, &plan_count) in &plan_counts {
+                let receipt_count = receipt_counts.get(&path).copied().unwrap_or(0);
+                if receipt_count < plan_count {
+                    let missing = plan_count - receipt_count;
+                    let message = if receipt_count == 0 {
+                        "Plan item is missing from execution receipt".to_string()
+                    } else {
+                        format!(
+                            "Plan item scheduled {plan_count} times in plan but recorded \
+                             {receipt_count} time(s) in execution receipt"
+                        )
+                    };
+                    for _ in 0..missing {
+                        issues.push(VerificationIssue {
+                            path: path.clone(),
+                            issue_type: IssueType::MissingPlanItem,
+                            message: message.clone(),
+                        });
+                    }
                 }
             }
 
-            for result in &self.execution_record.results {
-                if !p.items.iter().any(|item| item.path == result.path) {
-                    issues.push(VerificationIssue {
-                        path: result.path.clone(),
-                        issue_type: IssueType::ExtraReceiptItem,
-                        message: "Receipt contains path not scheduled in deletion plan".to_string(),
-                    });
+            for (&path, &receipt_count) in &receipt_counts {
+                let plan_count = plan_counts.get(&path).copied().unwrap_or(0);
+                if receipt_count > plan_count {
+                    let extra = receipt_count - plan_count;
+                    let message = if plan_count == 0 {
+                        "Receipt contains path not scheduled in deletion plan".to_string()
+                    } else {
+                        format!(
+                            "Receipt recorded path {receipt_count} times but plan scheduled it \
+                             {plan_count} time(s)"
+                        )
+                    };
+                    for _ in 0..extra {
+                        issues.push(VerificationIssue {
+                            path: path.clone(),
+                            issue_type: IssueType::ExtraReceiptItem,
+                            message: message.clone(),
+                        });
+                    }
                 }
             }
         }

@@ -618,7 +618,11 @@ pub fn handle(action: PlanAction) -> anyhow::Result<()> {
             }
 
             let secret = crate::integration::config::approval_secret()?;
-            plan_data.approval = Some(plan_data.sign_approval(&secret, &approver, &reason));
+            plan_data.approval = Some(
+                plan_data
+                    .sign_approval(&secret, &approver, &reason)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+            );
             let signed = serde_json::to_string_pretty(&plan_data)?;
             std::fs::write(&plan, signed)?;
             println!(

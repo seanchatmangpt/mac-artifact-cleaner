@@ -239,3 +239,20 @@ fn test_nan_weight_panic() {
 fn test_infinity_weight_panic() {
     let _ = Relation::new(RelationKind::Dependency, f64::INFINITY);
 }
+
+#[test]
+fn test_relation_try_new_validates_finite_weights() {
+    assert!(matches!(
+        Relation::try_new(RelationKind::Dependency, f64::NAN),
+        Err(cfab_surface::FabricError::InvalidConnection { .. })
+    ));
+    assert!(matches!(
+        Relation::try_new(RelationKind::Dependency, f64::INFINITY),
+        Err(cfab_surface::FabricError::InvalidConnection { .. })
+    ));
+
+    let finite =
+        Relation::try_new(RelationKind::Dependency, 1.5).expect("finite weight 1.5 must succeed");
+    assert_eq!(finite.kind, RelationKind::Dependency);
+    assert_eq!(finite.weight, 1.5);
+}

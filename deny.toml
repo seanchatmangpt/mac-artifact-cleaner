@@ -13,7 +13,9 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # Schema v2: vulnerabilities are always denied. `unmaintained` takes a scope.
 unmaintained = "workspace"
 yanked = "warn"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "Transitive via clap-noun-verb =26.6.2, wasm4pm-compat, star-toml; no upstream replacement available" },
+]
 
 [licenses]
 version = 2

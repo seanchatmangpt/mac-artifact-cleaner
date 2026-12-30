@@ -9,6 +9,7 @@ pub mod dedupe;
 pub mod docker;
 pub mod doctor;
 pub mod drift_store;
+pub mod fabric;
 pub mod fs;
 pub mod git_health;
 pub mod git_tracked;

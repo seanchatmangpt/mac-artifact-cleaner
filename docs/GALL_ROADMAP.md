@@ -2,16 +2,12 @@
 
 This roadmap defines the remaining steps to transition `pentecost` from its current state to a fully realized G9 implementation.
 
-## Current Status Summary (June 2026)
+## Current Status Summary (December 2026, v26.12.29 — G0–G11 Complete)
 - **M1 (G0-G3):** ✅ Complete — domain purity, traversal barriers, plan-bound deletion, integration separation verified.
 - **M2 (G4-G6):** ✅ Complete — free-space reporting (`VolumeSpace`/`statvfs`), bytes accounting, snapshot delete, emergency reclaim, tool-root aging, global cache nomination.
-- **M3 (G7):** ✅ Substantially complete — all operations emit OCEL v2; `snapshot_delete_requested` event type distinct from `snapshot_thin_requested`.
-- **M4 (G8-G9):** 🔄 In progress — `doctor privacy` exists; auto-redaction and full G9 promotion rule pending.
-- **Beyond the gate scope:** `oclnr autoclean run` (capped, unattended plan→approve→delete→verify
-  pipeline) and `oclnr daemon install-autoclean`/`uninstall-autoclean` (daily launchd job wrapping
-  it) now exist, plus a Lean4/.lake artifact detector in `src/domain/artifact.rs`. None of these
-  were tracked as roadmap items above; noted here since they land outside the G0-G9 gate
-  checklist this document otherwise tracks.
+- **M3 (G7):** ✅ Complete — all operations emit OCEL v2; `snapshot_delete_requested` event type distinct from `snapshot_thin_requested`.
+- **M4 (G8-G9):** ✅ Complete — `--redact` wired through audit/plan/snapshot writers, `doctor privacy` passes with 0 violations, and G9 promotion rule met (`doctor architecture`, `doctor privacy`, `doctor ocel` pass; `doctor diagnose/plan-fix/apply-fix` remain UNSUPPORTED).
+- **M5 (G10-G11):** ✅ Complete — `oclnr autoclean run` (capped, unattended plan→approve→delete→verify pipeline), `oclnr daemon install-autoclean`/`uninstall-autoclean` (daily launchd job), content-recognised temp-root build reclaim (`G11`), and Lean4/.lake artifact detection in `src/domain/artifact.rs`.
 
 ---
 
@@ -51,7 +47,7 @@ This roadmap defines the remaining steps to transition `pentecost` from its curr
     - `tool-roots audit` wired; `recommend_tool_root` classification logic.
     - `--include-global-caches` flag on `oclnr plan` nominates regenerable caches.
 
-## Phase 4: Privacy & Safety Gate
+## Phase 4: Privacy & Safety Gate (COMPLETE)
 **Target: G8 (Privacy) & G9 (Doctor) Completion**
 
 1.  **G8: Robust Privacy Gate**:

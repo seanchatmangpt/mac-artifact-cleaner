@@ -107,7 +107,12 @@ pub fn build_deletion_affidavit(receipt: &DeletionReceipt) -> anyhow::Result<Rec
     for (i, result) in receipt.execution_record.results.iter().enumerate() {
         let payload_commitment = match &result.sha512_hash {
             // Pre-deletion content hash captured for files — commit to it.
-            Some(hex) => Sha512Hash::from_hex(hex.clone()),
+            Some(hex) => Sha512Hash::try_from_hex(hex).map_err(|e| {
+                anyhow::anyhow!(
+                    "invalid sha512_hash in deletion result[{i}] ({}): {e}",
+                    result.path.display()
+                )
+            })?,
             // Directories / missing paths carry no content hash; commit to the
             // empty payload so the event is still well-formed.
             None => Sha512Hash::from_bytes(b""),
@@ -393,7 +398,8 @@ pub fn certify(receipt: &Receipt) -> Verdict {
 /// the comparison itself stays pure and testable.
 ///
 /// If `stored_chain_hash` is `None` (no prior affidavit file to compare
-/// against), the verdict passes through unchanged.
+/// against), this fails closed with `accepted = false` and records a failed
+/// `chain_integrity` outcome.
 ///
 /// ```
 /// use osx_clnr::domain::receipt::DeletionReceipt;
@@ -408,9 +414,14 @@ pub fn certify(receipt: &Receipt) -> Verdict {
 ///
 /// // Negative — a tampered stored hash must reject, even though the
 /// // freshly-recomputed receipt is internally consistent.
-/// let tampered = verify_chain_hash(verdict, sealed.chain_hash.as_hex(), Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
+/// let tampered = verify_chain_hash(verdict.clone(), sealed.chain_hash.as_hex(), Some(&"deadbeef".repeat(16)));
 /// assert!(!tampered.accepted);
 /// assert!(tampered.outcomes.iter().any(|o| o.stage == "chain_integrity" && !o.passed));
+///
+/// // Negative — missing stored hash fails closed rather than passing through.
+/// let missing = verify_chain_hash(verdict, sealed.chain_hash.as_hex(), None);
+/// assert!(!missing.accepted);
+/// assert!(missing.outcomes.iter().any(|o| o.stage == "chain_integrity" && !o.passed));
 /// ```
 pub fn verify_chain_hash(
     mut verdict: Verdict,
@@ -418,6 +429,14 @@ pub fn verify_chain_hash(
     stored_chain_hash: Option<&str>,
 ) -> Verdict {
     let Some(stored) = stored_chain_hash else {
+        verdict.accepted = false;
+        verdict.reason =
+            "chain_integrity: no stored chain_hash available to verify against".to_string();
+        verdict.outcomes.push(affidavit::CheckOutcome {
+            stage: "chain_integrity".to_string(),
+            passed: false,
+            detail: verdict.reason.clone(),
+        });
         return verdict;
     };
 
@@ -444,7 +463,7 @@ pub fn verify_chain_hash(
 
 /// Content address (SHA-512 over the canonical receipt bytes) of a sealed receipt.
 ///
-/// The address is a 64-character lowercase hex digest and is stable across
+/// The address is a 128-character lowercase hex digest and is stable across
 /// repeated calls on the same receipt.
 ///
 /// ```
@@ -452,12 +471,12 @@ pub fn verify_chain_hash(
 /// use osx_clnr::domain::affidavit_integration::{build_deletion_affidavit, content_address};
 ///
 /// let sealed = build_deletion_affidavit(&DeletionReceipt::new(0, 1, 2, vec![], None, None)).unwrap();
-/// let addr = content_address(&sealed);
-/// assert_eq!(addr.len(), 128);                      // SHA-512 hex digest, 128 lowercase hex chars
-/// assert_eq!(addr, content_address(&sealed));       // stable
+/// let addr = content_address(&sealed).unwrap();
+/// assert_eq!(addr.len(), 128);                       // SHA-512 hex digest, 128 lowercase hex chars
+/// assert_eq!(addr, content_address(&sealed).unwrap()); // stable
 /// ```
-pub fn content_address(receipt: &Receipt) -> String {
-    affidavit::chain::content_address(receipt).map(|h| h.as_hex().to_string()).unwrap_or_default()
+pub fn content_address(receipt: &Receipt) -> anyhow::Result<String> {
+    Ok(affidavit::chain::content_address(receipt)?.as_hex().to_string())
 }
 
 /// Canonical (sorted-key) JSON bytes for a sealed receipt — byte-stable and
@@ -468,13 +487,13 @@ pub fn content_address(receipt: &Receipt) -> String {
 /// use osx_clnr::domain::affidavit_integration::{build_deletion_affidavit, serialize_receipt};
 ///
 /// let sealed = build_deletion_affidavit(&DeletionReceipt::new(0, 1, 2, vec![], None, None)).unwrap();
-/// let bytes = serialize_receipt(&sealed);
+/// let bytes = serialize_receipt(&sealed).unwrap();
 /// assert!(!bytes.is_empty());
 /// let json = String::from_utf8(bytes).unwrap();
 /// assert!(json.contains("core/v1"));  // stamped format version
 /// ```
-pub fn serialize_receipt(receipt: &Receipt) -> Vec<u8> {
-    affidavit::chain::serialize_receipt(receipt).unwrap_or_default()
+pub fn serialize_receipt(receipt: &Receipt) -> anyhow::Result<Vec<u8>> {
+    Ok(affidavit::chain::serialize_receipt(receipt)?)
 }
 
 /// Admit a receipt through affidavit's dual-court Layer 2 gate (OCEL structural
@@ -565,4 +584,54 @@ pub fn build_drift_affidavit(sample: &DriftSample) -> anyhow::Result<Receipt> {
     };
     assembler.append(header_event).expect("header event canonicalizes");
     Ok(assembler.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        dcm::Reversibility,
+        receipt::{DeletionResult, DeletionStatus},
+    };
+
+    #[test]
+    fn verify_chain_hash_fails_closed_on_none() {
+        let sealed = build_deletion_affidavit(&DeletionReceipt::new(0, 1, 2, vec![], None, None))
+            .expect("empty deletion receipt seals");
+        let verdict = certify(&sealed);
+        assert!(verdict.accepted);
+
+        let failed = verify_chain_hash(verdict, sealed.chain_hash.as_hex(), None);
+        assert!(!failed.accepted);
+        assert!(failed.outcomes.iter().any(|o| o.stage == "chain_integrity" && !o.passed));
+    }
+
+    #[test]
+    fn build_deletion_affidavit_rejects_malformed_sha512_hex() {
+        for bad_hex in ["deadbeef", &"A".repeat(128)] {
+            let receipt = DeletionReceipt::new(
+                0,
+                1,
+                2,
+                vec![DeletionResult {
+                    path: "/tmp/malformed-hash".into(),
+                    status: DeletionStatus::Deleted,
+                    error: None,
+                    sha512_hash: Some(bad_hex.to_string()),
+                    bytes_freed: 128,
+                    reversibility: Reversibility::Reversible,
+                    retention_class: Default::default(),
+                }],
+                None,
+                None,
+            );
+            let err = build_deletion_affidavit(&receipt)
+                .expect_err("malformed sha512_hash must be rejected");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("invalid sha512_hash in deletion result[0]"),
+                "unexpected error: {msg}"
+            );
+        }
+    }
 }

@@ -106,8 +106,7 @@ fn record(mount: &str, note: Option<&str>) -> anyhow::Result<()> {
     let affidavit_receipt = build_drift_affidavit(&sample)?;
     let verdict = certify(&affidavit_receipt);
     let affidavit_path = ocel_path.with_extension("affidavit.json");
-    let affidavit_json =
-        String::from_utf8(serialize_receipt(&affidavit_receipt)).unwrap_or_default();
+    let affidavit_json = String::from_utf8(serialize_receipt(&affidavit_receipt)?)?;
     match write_or_dump_on_full(&affidavit_path, &affidavit_json, "drift affidavit receipt")? {
         WriteOutcome::Written => println!(
             "Affidavit receipt written to: {} (chain {}, certify: {})",

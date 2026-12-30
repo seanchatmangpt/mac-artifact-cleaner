@@ -241,9 +241,10 @@ impl OsxClnrMcpServer {
                 "name": "doctor",
                 "description": "Self-verification diagnostics: architecture layout, macOS \
                                  substrate capabilities, doctest completeness, privacy/redaction \
-                                 rule compliance, domain purity (no std::fs/std::process in \
-                                 src/domain/**), and the scanner-cannot-delete / \
-                                 deleter-cannot-scan invariant. Read-only, non-destructive.",
+                                 rule compliance, OCEL v2 log admission, domain purity (no \
+                                 std::fs/std::process in src/domain/**), and the \
+                                 scanner-cannot-delete / deleter-cannot-scan invariant. \
+                                 Read-only, non-destructive.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -254,6 +255,7 @@ impl OsxClnrMcpServer {
                                 "substrate",
                                 "doctests",
                                 "privacy",
+                                "ocel",
                                 "domain-purity",
                                 "scan-delete-separation"
                             ]
@@ -313,12 +315,14 @@ impl OsxClnrMcpServer {
 
     /// Extract the required `action` string from a tool call's params.
     fn require_action<'a>(name: &str, params: &'a Value) -> Result<&'a str, ErrorResponse> {
-        params.get("action").and_then(|v| v.as_str()).ok_or_else(|| {
-            ErrorResponse::new(
+        let map = params_object(params)?;
+        match opt_str_field(map, "action")? {
+            Some(action) => Ok(action),
+            None => Err(ErrorResponse::new(
                 ErrorCode::InvalidInput,
                 format!("`action` is required for tool `{name}`"),
-            )
-        })
+            )),
+        }
     }
 
     fn unknown_action(tool: &str, action: &str) -> ErrorResponse {
@@ -414,10 +418,10 @@ impl OsxClnrMcpServer {
     }
 
     fn query_workflow_state(&self, params: Value) -> Result<Value, ErrorResponse> {
-        let input: serde_json::Map<String, Value> =
-            serde_json::from_value(params).unwrap_or_default();
-        let workspace: Option<PathBuf> =
-            input.get("workspace").and_then(|v| v.as_str()).map(PathBuf::from);
+        let workspace: Option<PathBuf> = match params_object_or_null(&params)? {
+            Some(map) => opt_str_field(map, "workspace")?.map(PathBuf::from),
+            None => None,
+        };
 
         let ws_ref = workspace.as_ref().unwrap_or(&self.default_workspace);
         let ctx = self.workflows.values().find(|w| &w.workspace == ws_ref).cloned().unwrap_or_else(
@@ -619,11 +623,12 @@ impl OsxClnrMcpServer {
         ctx.clear_error();
         self.workflows.insert(workspace.display().to_string(), ctx);
 
-        let summary = std::fs::read_to_string(&audit_file)
-            .ok()
-            .and_then(|contents| parse_json_output(&contents).ok())
-            .map(|log| summarize_disk_audit_ocel(&log, scan_duration_secs))
-            .unwrap_or(AuditSummary {
+        let summary = match std::fs::read_to_string(&audit_file) {
+            Ok(contents) => {
+                let log = parse_json_output(&contents)?;
+                summarize_disk_audit_ocel(&log, scan_duration_secs)?
+            }
+            Err(_) => AuditSummary {
                 total_dirs: 0,
                 total_files: 0,
                 total_bytes: 0,
@@ -632,7 +637,8 @@ impl OsxClnrMcpServer {
                 largest_candidates: vec![],
                 errors: vec![],
                 scan_duration_secs,
-            });
+            },
+        };
 
         Ok(serde_json::to_value(AuditScanOutput {
             state: "AUDIT_COMPLETE".to_string(),
@@ -644,15 +650,21 @@ impl OsxClnrMcpServer {
     }
 
     fn audit_parse(&self, params: Value) -> Result<Value, ErrorResponse> {
-        let input: serde_json::Map<String, Value> = serde_json::from_value(params)
-            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let map = params_object(&params)?;
 
-        let audit_file = input.get("audit_file").and_then(|v| v.as_str()).ok_or_else(|| {
+        let audit_file = opt_str_field(map, "audit_file")?.ok_or_else(|| {
             ErrorResponse::new(ErrorCode::InvalidInput, "audit_file required".to_string())
         })?;
 
-        let top_n = input.get("top_n").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as usize;
-        let filter_reason = input.get("filter_reason").and_then(|v| v.as_str());
+        let top_n_raw = opt_i64_field(map, "top_n")?.unwrap_or(50);
+        if top_n_raw < 0 {
+            return Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                "top_n must be non-negative".to_string(),
+            ));
+        }
+        let top_n = top_n_raw as usize;
+        let filter_reason = opt_str_field(map, "filter_reason")?;
 
         let audit_path = PathBuf::from(audit_file);
         if !audit_path.exists() {
@@ -669,7 +681,7 @@ impl OsxClnrMcpServer {
         // real `artifact_candidate` objects (joined to their `filesystem_object`
         // for kind) out of the parsed OCEL log, instead of fabricating an empty
         // candidate list.
-        let mut all_candidates = artifact_candidates_from_ocel(&parsed);
+        let mut all_candidates = artifact_candidates_from_ocel(&parsed)?;
 
         if let Some(reason_filter) = filter_reason {
             all_candidates.retain(|c| c.reason == reason_filter);
@@ -729,9 +741,15 @@ impl OsxClnrMcpServer {
             )
         })?;
 
-        let disk_total = parsed.get("disk_total_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let disk_available =
-            parsed.get("disk_available_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let parsed_map = params_object(&parsed).map_err(|_| {
+            ErrorResponse::new(
+                ErrorCode::IoError,
+                "expected JSON object from `oclnr audit breakdown --json`".to_string(),
+            )
+        })?;
+
+        let disk_total = opt_u64_field(parsed_map, "disk_total_bytes")?.unwrap_or(0);
+        let disk_available = opt_u64_field(parsed_map, "disk_available_bytes")?.unwrap_or(0);
         let disk_percent_used = if disk_total > 0 {
             (((disk_total.saturating_sub(disk_available)) as f64 / disk_total as f64) * 100.0)
                 .round() as u8
@@ -739,24 +757,33 @@ impl OsxClnrMcpServer {
             0
         };
 
-        let entries: Vec<BreakdownEntryOutput> = parsed
-            .get("entries")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|e| {
-                        Some(BreakdownEntryOutput {
-                            path: e.get("path")?.as_str()?.to_string(),
-                            bytes: e.get("bytes")?.as_u64()?,
-                            percent_of_total: e
-                                .get("percent_of_total")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let entries: Vec<BreakdownEntryOutput> = match opt_array_field(parsed_map, "entries")? {
+            Some(arr) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for entry in arr {
+                    let entry_map = params_object(entry).map_err(|_| {
+                        ErrorResponse::new(
+                            ErrorCode::IoError,
+                            "expected JSON object in breakdown `entries`".to_string(),
+                        )
+                    })?;
+                    let path = req_str_value(entry, "path")?.to_string();
+                    let bytes = opt_u64_field(entry_map, "bytes")?.ok_or_else(|| {
+                        ErrorResponse::new(
+                            ErrorCode::IoError,
+                            "missing `bytes` in breakdown entry".to_string(),
+                        )
+                    })?;
+                    let percent_of_total =
+                        opt_f64_field(entry_map, "percent_of_total")?.unwrap_or(0.0);
+                    out.push(BreakdownEntryOutput { path, bytes, percent_of_total });
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        let total_bytes = opt_u64_field(parsed_map, "total_bytes")?.unwrap_or(0);
+        let entry_count = opt_u64_field(parsed_map, "entry_count")?.unwrap_or(0) as usize;
 
         Ok(serde_json::to_value(AuditBreakdownOutput {
             state: "BREAKDOWN_COMPLETE".to_string(),
@@ -765,8 +792,8 @@ impl OsxClnrMcpServer {
             disk_total_bytes: disk_total,
             disk_available_bytes: disk_available,
             disk_percent_used,
-            total_bytes: parsed.get("total_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
-            entry_count: parsed.get("entry_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+            total_bytes,
+            entry_count,
             entries,
             message: "Disk breakdown complete".to_string(),
         })
@@ -776,6 +803,15 @@ impl OsxClnrMcpServer {
     fn plan_build(&mut self, params: Value) -> Result<Value, ErrorResponse> {
         let input: PlanBuildInput = serde_json::from_value(params)
             .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+
+        if let Some(v) = input.max_reclaim_gb {
+            if !v.is_finite() || v < 0.0 {
+                return Err(ErrorResponse::new(
+                    ErrorCode::InvalidInput,
+                    format!("max_reclaim_gb must be finite and non-negative, got {v}"),
+                ));
+            }
+        }
 
         let workspace = input.workspace.clone().unwrap_or_else(|| self.default_workspace.clone());
         let mut ctx = self.get_or_create_context(Some(workspace.clone()));
@@ -934,13 +970,19 @@ impl OsxClnrMcpServer {
     fn plan_inspect(&self, params: Value) -> Result<Value, ErrorResponse> {
         use crate::domain::plan::DeletionPlan;
 
-        let input: serde_json::Map<String, Value> = serde_json::from_value(params)
-            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let map = params_object(&params)?;
 
-        let plan_file = input.get("plan_file").and_then(|v| v.as_str()).ok_or_else(|| {
+        let plan_file = opt_str_field(map, "plan_file")?.ok_or_else(|| {
             ErrorResponse::new(ErrorCode::InvalidInput, "plan_file required".to_string())
         })?;
-        let top_n = input.get("top_n").and_then(|v| v.as_i64()).unwrap_or(20).max(0) as usize;
+        let top_n_raw = opt_i64_field(map, "top_n")?.unwrap_or(20);
+        if top_n_raw < 0 {
+            return Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                "top_n must be non-negative".to_string(),
+            ));
+        }
+        let top_n = top_n_raw as usize;
 
         let path = PathBuf::from(plan_file);
         if !path.exists() {
@@ -1013,11 +1055,17 @@ impl OsxClnrMcpServer {
                 audit_integrity_ok: true,
                 issues: critical
                     .iter()
-                    .map(|i| i["message"].as_str().unwrap_or_default().to_string())
+                    .map(|i| match i.get("message") {
+                        Some(Value::String(s)) => s.clone(),
+                        None | Some(Value::Null) | Some(_) => String::new(),
+                    })
                     .collect(),
                 warnings: warnings
                     .iter()
-                    .map(|i| i["message"].as_str().unwrap_or_default().to_string())
+                    .map(|i| match i.get("message") {
+                        Some(Value::String(s)) => s.clone(),
+                        None | Some(Value::Null) | Some(_) => String::new(),
+                    })
                     .collect(),
             },
             message: if valid {
@@ -1150,8 +1198,10 @@ impl OsxClnrMcpServer {
         // only ever a return value: nothing on disk recorded that the plan
         // had been reviewed, so `oclnr delete execute` could not tell an
         // approved plan from a hand-edited or forged one.
-        plan.approval =
-            Some(plan.sign_approval(&secret, &approval.approver, &approval.approval_reason));
+        plan.approval = Some(
+            plan.sign_approval(&secret, &approval.approver, &approval.approval_reason)
+                .map_err(|e| ErrorResponse::new(ErrorCode::IoError, e))?,
+        );
         let signed_content = serde_json::to_string_pretty(&plan).map_err(|e| {
             ErrorResponse::new(ErrorCode::IoError, format!("cannot serialize signed plan: {}", e))
         })?;
@@ -1436,13 +1486,19 @@ impl OsxClnrMcpServer {
     fn receipt_parse(&self, params: Value) -> Result<Value, ErrorResponse> {
         use crate::domain::receipt::DeletionReceipt;
 
-        let input: serde_json::Map<String, Value> = serde_json::from_value(params)
-            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let map = params_object(&params)?;
 
-        let receipt_file = input.get("receipt_file").and_then(|v| v.as_str()).ok_or_else(|| {
+        let receipt_file = opt_str_field(map, "receipt_file")?.ok_or_else(|| {
             ErrorResponse::new(ErrorCode::InvalidInput, "receipt_file required".to_string())
         })?;
-        let top_n = input.get("top_n").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as usize;
+        let top_n_raw = opt_i64_field(map, "top_n")?.unwrap_or(50);
+        if top_n_raw < 0 {
+            return Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                "top_n must be non-negative".to_string(),
+            ));
+        }
+        let top_n = top_n_raw as usize;
 
         let path = PathBuf::from(receipt_file);
         if !path.exists() {
@@ -1497,6 +1553,31 @@ impl OsxClnrMcpServer {
             return Err(ErrorResponse::file_not_found(&receipt_file, "delete_execute"));
         }
 
+        // Enforce confirmation up front when `seal: true`, before invoking
+        // subprocesses or touching `.affidavit.json`.
+        if input.seal && !input.confirm {
+            return Err(ErrorResponse::confirmation_required(
+                "receipt(action: verify, seal: true)",
+            ));
+        }
+
+        let affidavit_path = receipt_file.with_extension("affidavit.json");
+
+        // Bootstrap sealing: when `seal: true && confirm: true` on an
+        // unsealed receipt (no `.affidavit.json` yet), certify/mint it BEFORE
+        // running `receipt_verify` (which fails closed if `.affidavit.json`
+        // is missing).
+        let sealed_upfront = if input.seal && input.confirm && !affidavit_path.exists() {
+            let seal_result =
+                self.runner.receipt_certify(&workspace, &receipt_file, Some(&affidavit_path))?;
+            if !seal_result.success() {
+                return Err(seal_result.to_error("oclnr receipt certify"));
+            }
+            true
+        } else {
+            false
+        };
+
         // Drive the CLI's own verifier too (it exercises the identical domain
         // logic via a separate process, so a mismatch here is itself signal).
         let cli_result = self.runner.receipt_verify(
@@ -1521,19 +1602,38 @@ impl OsxClnrMcpServer {
             })?;
         let verdict = affidavit_integration::certify(&affidavit_receipt);
 
-        // If a sealed affidavit file exists alongside this receipt, its
-        // stored chain_hash is the provenance claim to check — compare it
-        // against what we just recomputed. A mismatch means the receipt or
-        // affidavit file was hand-edited after sealing and must reject.
-        let affidavit_path = receipt_file.with_extension("affidavit.json");
-        let stored_chain_hash = std::fs::read_to_string(&affidavit_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("chain_hash").and_then(|h| h.as_str().map(str::to_string)));
+        // Read and strictly verify `.affidavit.json` against the recomputed
+        // chain_hash (failing closed if missing, malformed, non-string, or
+        // mismatched).
+        let affidavit_raw = std::fs::read_to_string(&affidavit_path).map_err(|e| {
+            ErrorResponse::new(
+                ErrorCode::IoError,
+                format!("cannot read affidavit file {}: {e}", affidavit_path.display()),
+            )
+        })?;
+        let affidavit_json =
+            serde_json::from_str::<serde_json::Value>(&affidavit_raw).map_err(|e| {
+                ErrorResponse::new(
+                    ErrorCode::JsonParseError,
+                    format!("invalid affidavit JSON in {}: {e}", affidavit_path.display()),
+                )
+            })?;
+        let stored = req_str_value(&affidavit_json, "chain_hash")
+            .map_err(|e| {
+                ErrorResponse::new(
+                    ErrorCode::JsonParseError,
+                    format!(
+                        "missing or non-string chain_hash in affidavit file {}: {}",
+                        affidavit_path.display(),
+                        e.message
+                    ),
+                )
+            })?
+            .to_string();
         let verdict = affidavit_integration::verify_chain_hash(
             verdict,
             affidavit_receipt.chain_hash.as_hex(),
-            stored_chain_hash.as_deref(),
+            Some(stored.as_str()),
         );
 
         let total_bytes_freed_recorded: u64 =
@@ -1551,31 +1651,34 @@ impl OsxClnrMcpServer {
         // `seal: true` absorbs the former standalone `receipt_certify` tool:
         // write the sealed `.affidavit.json` alongside the receipt, using
         // the exact same CLI certification path `receipt_certify` used to
-        // drive (`oclnr receipt certify`), gated the same way it was
-        // (`confirm: true` required, since this writes a file).
+        // drive (`oclnr receipt certify`), gated on `confirm: true`.
         let seal_output = if input.seal {
-            if !input.confirm {
-                return Err(ErrorResponse::confirmation_required(
-                    "receipt(action: verify, seal: true)",
-                ));
-            }
-
-            let out_path = receipt_file.with_extension("affidavit.json");
-            let seal_result =
-                self.runner.receipt_certify(&workspace, &receipt_file, Some(&out_path))?;
-            if !seal_result.success() {
-                return Err(seal_result.to_error("oclnr receipt certify"));
+            if !sealed_upfront {
+                let seal_result = self.runner.receipt_certify(
+                    &workspace,
+                    &receipt_file,
+                    Some(&affidavit_path),
+                )?;
+                if !seal_result.success() {
+                    return Err(seal_result.to_error("oclnr receipt certify"));
+                }
             }
 
             let mut ctx = self.get_or_create_context(Some(workspace.clone()));
-            ctx.affidavit_file = Some(out_path.clone());
+            ctx.affidavit_file = Some(affidavit_path.clone());
             self.workflows.insert(workspace.display().to_string(), ctx);
 
             Some(ReceiptSealOutput {
                 certified: verdict.accepted,
                 chain_hash: affidavit_receipt.chain_hash.to_string(),
-                content_address: affidavit_integration::content_address(&affidavit_receipt),
-                affidavit_file: out_path.display().to_string(),
+                content_address: affidavit_integration::content_address(&affidavit_receipt)
+                    .map_err(|e| {
+                        ErrorResponse::new(
+                            ErrorCode::IoError,
+                            format!("cannot compute affidavit content address: {e}"),
+                        )
+                    })?,
+                affidavit_file: affidavit_path.display().to_string(),
                 verdict_reason: verdict.reason.clone(),
                 profile: verdict.profile.as_str().to_string(),
             })
@@ -1700,10 +1803,9 @@ impl OsxClnrMcpServer {
     fn plan_rollback(&self, params: Value) -> Result<Value, ErrorResponse> {
         use crate::{domain::receipt::DeletionReceipt, integration::tmutil};
 
-        let input: serde_json::Map<String, Value> = serde_json::from_value(params)
-            .map_err(|e| ErrorResponse::json_parse_error(&e.to_string()))?;
+        let map = params_object(&params)?;
 
-        let confirm = input.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false);
+        let confirm = opt_bool_field(map, "confirm")?.unwrap_or(false);
 
         if !confirm {
             return Err(ErrorResponse::confirmation_required("plan_rollback"));
@@ -1714,7 +1816,7 @@ impl OsxClnrMcpServer {
         // valid DeletionReceipt — the same validation receipt_parse and
         // receipt_verify perform. This prevents a bogus/empty/nonexistent
         // receipt_file from silently producing a normal-looking response.
-        let receipt_file = input.get("receipt_file").and_then(|v| v.as_str()).ok_or_else(|| {
+        let receipt_file = opt_str_field(map, "receipt_file")?.ok_or_else(|| {
             ErrorResponse::new(ErrorCode::InvalidInput, "receipt_file required".to_string())
         })?;
         let receipt_path = PathBuf::from(receipt_file);
@@ -1727,7 +1829,7 @@ impl OsxClnrMcpServer {
             ErrorResponse::new(ErrorCode::JsonParseError, format!("invalid receipt JSON: {}", e))
         })?;
 
-        let mount = input.get("mount").and_then(|v| v.as_str()).unwrap_or("/");
+        let mount = opt_str_field(map, "mount")?.unwrap_or("/");
 
         let snapshots = tmutil::list_local_snapshots(mount).map_err(|e| {
             ErrorResponse::new(
@@ -1934,30 +2036,28 @@ impl OsxClnrMcpServer {
 
         // Prefer the structured JSON receipt the CLI writes (best-effort: a
         // catastrophically full disk may prevent even that write).
-        let receipt_json = std::fs::read_to_string(&receipt_file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let receipt_obj = match std::fs::read_to_string(&receipt_file) {
+            Ok(s) => match serde_json::from_str::<Value>(&s) {
+                Ok(Value::Object(map)) => Some(map),
+                _ => None,
+            },
+            Err(_) => None,
+        };
 
-        let cache_bytes = receipt_json
-            .as_ref()
-            .and_then(|v| v.get("cache_bytes"))
-            .and_then(|b| b.as_u64())
-            .unwrap_or(0);
-        let start_avail =
-            receipt_json.as_ref().and_then(|v| v.get("start_available")).and_then(|b| b.as_u64());
-        let end_avail =
-            receipt_json.as_ref().and_then(|v| v.get("end_available")).and_then(|b| b.as_u64());
+        let (cache_bytes, start_avail, end_avail, snapshots_thinned) = match receipt_obj.as_ref() {
+            Some(map) => (
+                opt_u64_field(map, "cache_bytes")?.unwrap_or(0),
+                opt_u64_field(map, "start_available")?,
+                opt_u64_field(map, "end_available")?,
+                opt_u64_field(map, "snapshots_seen")?.unwrap_or(0) as usize,
+            ),
+            None => (0, None, None, 0),
+        };
         let measured_delta = match (start_avail, end_avail) {
             (Some(s), Some(e)) => e.saturating_sub(s),
             _ => 0,
         };
         let space_freed = measured_delta.max(cache_bytes);
-
-        let snapshots_thinned = receipt_json
-            .as_ref()
-            .and_then(|v| v.get("snapshots_seen"))
-            .and_then(|n| n.as_u64())
-            .unwrap_or(0) as usize;
 
         // Count real "cleared <size> <path>" lines emitted for each cache swept.
         let caches_cleared =
@@ -2044,6 +2144,7 @@ impl OsxClnrMcpServer {
             "substrate",
             "doctests",
             "privacy",
+            "ocel",
             "domain-purity",
             "scan-delete-separation",
         ];
@@ -2205,132 +2306,350 @@ impl OsxClnrMcpServer {
     }
 }
 
+fn json_type_name(val: &Value) -> &'static str {
+    match val {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn params_object(params: &Value) -> Result<&serde_json::Map<String, Value>, ErrorResponse> {
+    match params {
+        Value::Object(map) => Ok(map),
+        other => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("expected JSON object, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn params_object_or_null(
+    params: &Value,
+) -> Result<Option<&serde_json::Map<String, Value>>, ErrorResponse> {
+    match params {
+        Value::Object(map) => Ok(Some(map)),
+        Value::Null => Ok(None),
+        other => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("expected JSON object or null, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_str_field<'a>(
+    map: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be a string, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_bool_field(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<bool>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be a boolean, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_u64_field(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                format!("field `{key}` must be a non-negative integer, got {n}"),
+            )),
+        },
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be a non-negative integer, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_i64_field(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i64>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                format!("field `{key}` must be an integer, got {n}"),
+            )),
+        },
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be an integer, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_f64_field(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<f64>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(ErrorResponse::new(
+                ErrorCode::InvalidInput,
+                format!("field `{key}` must be a finite number, got {n}"),
+            )),
+        },
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be a number, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn opt_array_field<'a>(
+    map: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a Vec<Value>>, ErrorResponse> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => Ok(Some(arr)),
+        Some(other) => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("field `{key}` must be an array, got {}", json_type_name(other)),
+        )),
+    }
+}
+
+fn req_str_value<'a>(val: &'a Value, key: &str) -> Result<&'a str, ErrorResponse> {
+    let map = params_object(val)?;
+    match opt_str_field(map, key)? {
+        Some(s) => Ok(s),
+        None => Err(ErrorResponse::new(
+            ErrorCode::InvalidInput,
+            format!("missing required string field `{key}`"),
+        )),
+    }
+}
+
+fn ocel_objects(doc: &Value) -> Result<&[Value], ErrorResponse> {
+    match doc.get("objects") {
+        Some(Value::Array(objs)) => Ok(objs.as_slice()),
+        None | Some(Value::Null) => Ok(&[]),
+        Some(other) => Err(ErrorResponse::json_parse_error(&format!(
+            "expected OCEL `objects` to be an array, got {}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn ocel_object_type(obj: &Value) -> Option<&str> {
+    match obj.get("type") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        None | Some(Value::Null) => None,
+        Some(_) => None,
+    }
+}
+
+fn ocel_object_attrs(obj: &Value) -> Result<&[Value], ErrorResponse> {
+    match obj.get("attributes") {
+        Some(Value::Array(attrs)) => Ok(attrs.as_slice()),
+        None | Some(Value::Null) => Ok(&[]),
+        Some(other) => Err(ErrorResponse::json_parse_error(&format!(
+            "expected OCEL object `attributes` to be an array or null, got {}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn ocel_attr_value<'a>(attrs: &'a [Value], name: &str) -> Option<&'a Value> {
+    for attr in attrs {
+        let attr_name = match attr.get("name") {
+            Some(Value::String(s)) => s.as_str(),
+            None | Some(Value::Null) => continue,
+            Some(_) => continue,
+        };
+        if attr_name == name {
+            return attr.get("value");
+        }
+    }
+    None
+}
+
+fn ocel_attr_str<'a>(attrs: &'a [Value], name: &str) -> Option<&'a str> {
+    match ocel_attr_value(attrs, name) {
+        Some(Value::String(s)) => Some(s.as_str()),
+        None | Some(Value::Null) => None,
+        Some(_) => None,
+    }
+}
+
+fn ocel_attr_u64(attrs: &[Value], name: &str) -> Option<u64> {
+    match ocel_attr_value(attrs, name) {
+        Some(Value::Number(n)) => n.as_u64(),
+        None | Some(Value::Null) => None,
+        Some(_) => None,
+    }
+}
+
 /// Pulls real `artifact_candidate` objects (joined to their `filesystem_object`
 /// for kind, carrying the per-candidate `bytes` attribute when the audit run
 /// recorded it) out of a parsed disk-audit OCEL log.
-fn artifact_candidates_from_ocel(parsed: &Value) -> Vec<Candidate> {
-    let objects = parsed.get("objects").and_then(|v| v.as_array());
+fn artifact_candidates_from_ocel(parsed: &Value) -> Result<Vec<Candidate>, ErrorResponse> {
+    let objects = ocel_objects(parsed)?;
 
-    let fs_kind_by_id: HashMap<String, String> = objects
-        .map(|objs| {
-            objs.iter()
-                .filter(|o| o.get("type").and_then(|t| t.as_str()) == Some("filesystem_object"))
-                .filter_map(|o| {
-                    let id = o.get("id")?.as_str()?.to_string();
-                    let kind = o
-                        .get("attributes")
-                        .and_then(|a| a.as_array())
-                        .and_then(|attrs| {
-                            attrs
-                                .iter()
-                                .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("kind"))
-                        })
-                        .and_then(|a| a.get("value").and_then(|v| v.as_str()))
-                        .unwrap_or("file")
-                        .to_string();
-                    Some((id, kind))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut fs_kind_by_id: HashMap<String, String> = HashMap::new();
+    for obj in objects {
+        if !obj.is_object() {
+            return Err(ErrorResponse::json_parse_error(&format!(
+                "expected OCEL `objects` element to be an object, got {}",
+                json_type_name(obj)
+            )));
+        }
+        let attrs = ocel_object_attrs(obj)?;
+        if ocel_object_type(obj) != Some("filesystem_object") {
+            continue;
+        }
+        let id = match obj.get("id") {
+            Some(Value::String(s)) => s.clone(),
+            None | Some(Value::Null) => continue,
+            Some(_) => continue,
+        };
+        let kind = match ocel_attr_str(attrs, "kind") {
+            Some(k) => k.to_string(),
+            None => "file".to_string(),
+        };
+        fs_kind_by_id.insert(id, kind);
+    }
 
-    objects
-        .map(|objs| {
-            objs.iter()
-                .filter(|o| o.get("type").and_then(|t| t.as_str()) == Some("artifact_candidate"))
-                .filter_map(|o| {
-                    let attrs = o.get("attributes").and_then(|a| a.as_array())?;
-                    let get_attr = |name: &str| -> Option<String> {
-                        attrs
-                            .iter()
-                            .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
-                            .and_then(|a| a.get("value").and_then(|v| v.as_str()))
-                            .map(|s| s.to_string())
-                    };
-                    let path = get_attr("path")?;
-                    let reason = get_attr("reason").unwrap_or_default();
-                    let bytes = attrs
-                        .iter()
-                        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("bytes"))
-                        .and_then(|a| a.get("value").and_then(|v| v.as_u64()))
-                        .unwrap_or(0);
+    let mut candidates = Vec::new();
+    for obj in objects {
+        if ocel_object_type(obj) != Some("artifact_candidate") {
+            continue;
+        }
+        let attrs = match obj.get("attributes") {
+            Some(Value::Array(arr)) => arr.as_slice(),
+            None | Some(Value::Null) => continue,
+            Some(other) => {
+                return Err(ErrorResponse::json_parse_error(&format!(
+                    "expected OCEL object `attributes` to be an array or null, got {}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let path = match ocel_attr_str(attrs, "path") {
+            Some(p) => p.to_string(),
+            None => continue,
+        };
+        let reason = match ocel_attr_str(attrs, "reason") {
+            Some(r) => r.to_string(),
+            None => String::new(),
+        };
+        let bytes = ocel_attr_u64(attrs, "bytes").unwrap_or_default();
 
-                    let fs_obj_id = o
-                        .get("relationships")
-                        .and_then(|r| r.as_array())
-                        .and_then(|rels| rels.first())
-                        .and_then(|r| r.get("objectId").and_then(|v| v.as_str()));
-                    let kind = fs_obj_id
-                        .and_then(|id| fs_kind_by_id.get(id))
-                        .map(|k| k.as_str())
-                        .unwrap_or("file");
+        let fs_obj_id = match obj.get("relationships") {
+            Some(Value::Array(rels)) => match rels.first() {
+                Some(rel) => match rel.get("objectId") {
+                    Some(Value::String(s)) => Some(s.as_str()),
+                    None | Some(Value::Null) => None,
+                    Some(_) => None,
+                },
+                None => None,
+            },
+            None | Some(Value::Null) => None,
+            Some(_) => None,
+        };
+        let kind = match fs_obj_id {
+            Some(id) => match fs_kind_by_id.get(id) {
+                Some(k) => k.as_str(),
+                None => "file",
+            },
+            None => "file",
+        };
 
-                    Some(Candidate {
-                        path: PathBuf::from(path),
-                        kind: if kind == "directory" {
-                            ArtifactKind::Dir
-                        } else {
-                            ArtifactKind::File
-                        },
-                        // Recorded per candidate by newer audit runs; logs
-                        // written before that carry no `bytes` attribute,
-                        // and 0 there is "not recorded", not a measurement.
-                        bytes,
-                        reason,
-                        project_type: ProjectType::Generic,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+        candidates.push(Candidate {
+            path: PathBuf::from(path),
+            kind: if kind == "directory" { ArtifactKind::Dir } else { ArtifactKind::File },
+            // Recorded per candidate by newer audit runs; logs
+            // written before that carry no `bytes` attribute,
+            // and 0 there is "not recorded", not a measurement.
+            bytes,
+            reason,
+            project_type: ProjectType::Generic,
+        });
+    }
+    Ok(candidates)
 }
 
 /// Extracts audit summary fields from a parsed disk-audit OCEL log.
-fn summarize_disk_audit_ocel(log: &Value, scan_duration_secs: f64) -> AuditSummary {
-    let objects = log.get("objects").and_then(|v| v.as_array());
+fn summarize_disk_audit_ocel(
+    log: &Value,
+    scan_duration_secs: f64,
+) -> Result<AuditSummary, ErrorResponse> {
+    let largest = largest_candidates(log, 10)?;
+    let objects = ocel_objects(log)?;
+    let mut disk_audit_attrs: Option<&[Value]> = None;
+    let mut total_candidates = 0usize;
 
-    let disk_audit_attr = |name: &str| -> u64 {
-        objects
-            .and_then(|objs| {
-                objs.iter().find(|o| o.get("type").and_then(|t| t.as_str()) == Some("disk_audit"))
-            })
-            .and_then(|o| o.get("attributes").and_then(|a| a.as_array()))
-            .and_then(|attrs| {
-                attrs.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
-            })
-            .and_then(|a| a.get("value").and_then(|v| v.as_u64()))
-            .unwrap_or(0)
-    };
+    for obj in objects {
+        match ocel_object_type(obj) {
+            Some("disk_audit") if disk_audit_attrs.is_none() => {
+                disk_audit_attrs = Some(ocel_object_attrs(obj)?);
+            }
+            Some("artifact_candidate") => {
+                total_candidates += 1;
+            }
+            _ => {}
+        }
+    }
 
-    let total_candidates = objects
-        .map(|objs| {
-            objs.iter()
-                .filter(|o| o.get("type").and_then(|t| t.as_str()) == Some("artifact_candidate"))
-                .count()
-        })
-        .unwrap_or(0);
+    let attrs = disk_audit_attrs.unwrap_or(&[]);
+    let total_dirs = ocel_attr_u64(attrs, "dirs_seen").unwrap_or(0) as usize;
+    let total_files = ocel_attr_u64(attrs, "files_seen").unwrap_or(0) as usize;
+    let total_bytes = ocel_attr_u64(attrs, "bytes_seen").unwrap_or(0);
 
-    AuditSummary {
-        total_dirs: disk_audit_attr("dirs_seen") as usize,
-        total_files: disk_audit_attr("files_seen") as usize,
-        total_bytes: disk_audit_attr("bytes_seen"),
+    Ok(AuditSummary {
+        total_dirs,
+        total_files,
+        total_bytes,
         total_candidates,
         projects_detected: HashMap::new(),
-        largest_candidates: largest_candidates(log, 10),
+        largest_candidates: largest,
         errors: vec![],
         scan_duration_secs,
-    }
+    })
 }
 
 /// Top `n` audit candidates by recorded bytes. Candidates without a recorded
 /// size (older logs, or a `du` failure) are excluded rather than ranked as 0,
 /// so a log with no sizes yields an empty list, never a misleading one.
-fn largest_candidates(log: &Value, n: usize) -> Vec<Candidate> {
+fn largest_candidates(log: &Value, n: usize) -> Result<Vec<Candidate>, ErrorResponse> {
     let mut sized: Vec<Candidate> =
-        artifact_candidates_from_ocel(log).into_iter().filter(|c| c.bytes > 0).collect();
+        artifact_candidates_from_ocel(log)?.into_iter().filter(|c| c.bytes > 0).collect();
     sized.sort_by_key(|c| std::cmp::Reverse(c.bytes));
     sized.truncate(n);
-    sized
+    Ok(sized)
 }
 
 #[cfg(test)]
@@ -2370,7 +2689,7 @@ mod tests {
         );
         let value = serde_json::to_value(&log).unwrap();
 
-        let summary = summarize_disk_audit_ocel(&value, 0.0);
+        let summary = summarize_disk_audit_ocel(&value, 0.0).unwrap();
         let ranked: Vec<(String, u64)> = summary
             .largest_candidates
             .iter()
@@ -2395,7 +2714,8 @@ mod tests {
             &Stats::default(),
             &HashMap::new(),
         );
-        let bare_summary = summarize_disk_audit_ocel(&serde_json::to_value(&bare).unwrap(), 0.0);
+        let bare_summary =
+            summarize_disk_audit_ocel(&serde_json::to_value(&bare).unwrap(), 0.0).unwrap();
         assert!(bare_summary.largest_candidates.is_empty());
     }
 
@@ -2426,5 +2746,152 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn opt_str_field_rejects_wrong_type_and_accepts_null_or_absent() {
+        let obj = json!({
+            "present": "ok",
+            "null_field": null,
+            "wrong_type": 123
+        });
+        let map = obj.as_object().unwrap();
+
+        assert_eq!(opt_str_field(map, "missing").unwrap(), None);
+        assert_eq!(opt_str_field(map, "null_field").unwrap(), None);
+        assert_eq!(opt_str_field(map, "present").unwrap(), Some("ok"));
+
+        let err = opt_str_field(map, "wrong_type").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput.message());
+        assert!(err.message.contains("wrong_type"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn query_workflow_state_rejects_wrong_types_and_accepts_null_or_absent() {
+        let server = OsxClnrMcpServer {
+            runner: OclnrRunner::with_binary_path(PathBuf::from("/nonexistent-oclnr")),
+            workflows: HashMap::new(),
+            default_workspace: PathBuf::from("/tmp"),
+        };
+
+        let err = server.query_workflow_state(json!({ "workspace": 123 })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput.message());
+
+        let non_obj_err = server.query_workflow_state(json!("not-an-object")).unwrap_err();
+        assert_eq!(non_obj_err.code, ErrorCode::InvalidInput.message());
+
+        assert!(server.query_workflow_state(json!(null)).is_ok());
+        assert!(server.query_workflow_state(json!({})).is_ok());
+        assert!(server.query_workflow_state(json!({ "workspace": null })).is_ok());
+    }
+
+    #[test]
+    fn receipt_verify_rejects_seal_without_confirm_up_front() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let receipt_path = dir.path().join("deletion-receipt.json");
+        std::fs::write(&receipt_path, "{}").unwrap();
+
+        let mut server = OsxClnrMcpServer {
+            runner: OclnrRunner::with_binary_path(PathBuf::from("/nonexistent-oclnr")),
+            workflows: HashMap::new(),
+            default_workspace: dir.path().to_path_buf(),
+        };
+
+        let err = server
+            .receipt_verify(json!({
+                "workspace": dir.path(),
+                "receipt_file": receipt_path,
+                "seal": true,
+                "confirm": false
+            }))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfirmationRequired.message());
+        assert!(err.message.contains("confirm=true"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn rejects_negative_top_n_and_invalid_max_reclaim_gb() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let audit_path = dir.path().join("disk-audit.jsonocel");
+        let plan_path = dir.path().join("cleanup-plan.json");
+        let receipt_path = dir.path().join("deletion-receipt.json");
+        std::fs::write(&audit_path, r#"{"objects":[],"events":[]}"#).unwrap();
+        std::fs::write(&plan_path, "{}").unwrap();
+        std::fs::write(&receipt_path, "{}").unwrap();
+
+        let mut server = OsxClnrMcpServer {
+            runner: OclnrRunner::with_binary_path(PathBuf::from("/nonexistent-oclnr")),
+            workflows: HashMap::new(),
+            default_workspace: dir.path().to_path_buf(),
+        };
+
+        for (label, res) in [
+            ("audit_parse", server.audit_parse(json!({ "audit_file": audit_path, "top_n": -1 }))),
+            ("plan_inspect", server.plan_inspect(json!({ "plan_file": plan_path, "top_n": -5 }))),
+            (
+                "receipt_parse",
+                server.receipt_parse(json!({ "receipt_file": receipt_path, "top_n": -1 })),
+            ),
+        ] {
+            let err = res.expect_err(&format!("{label} must reject negative top_n"));
+            assert_eq!(err.code, ErrorCode::InvalidInput.message(), "{label}: {:?}", err);
+            assert_eq!(err.message, "top_n must be non-negative", "{label}: {:?}", err);
+        }
+
+        let err = server.plan_build(json!({ "max_reclaim_gb": -0.5 })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput.message());
+        assert!(err.message.contains("max_reclaim_gb"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn doctor_schema_and_validation_include_ocel() {
+        let server = OsxClnrMcpServer {
+            runner: OclnrRunner::with_binary_path(PathBuf::from("/nonexistent-oclnr")),
+            workflows: HashMap::new(),
+            default_workspace: PathBuf::from("/tmp"),
+        };
+
+        let listed = server.list_tools().unwrap();
+        let doctor_tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "doctor")
+            .expect("doctor tool listed");
+        let checks = doctor_tool["inputSchema"]["properties"]["check"]["enum"].as_array().unwrap();
+        assert!(checks.iter().any(|v| v == "ocel"), "doctor schema missing `ocel`: {checks:?}");
+
+        // Validation accepts "ocel" (fails only when trying to spawn the nonexistent binary).
+        let err = server.doctor_check(json!({ "check": "ocel" })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SubprocessFailed.message());
+    }
+
+    #[test]
+    fn artifact_candidates_from_ocel_rejects_malformed_objects_and_attributes() {
+        let non_obj_elem = json!({ "objects": [123], "events": [] });
+        let err = artifact_candidates_from_ocel(&non_obj_elem).unwrap_err();
+        assert_eq!(err.code, ErrorCode::JsonParseError.message());
+
+        let bad_attrs = json!({
+            "objects": [{
+                "id": "cand-1",
+                "type": "artifact_candidate",
+                "attributes": "not-an-array"
+            }],
+            "events": []
+        });
+        let err = artifact_candidates_from_ocel(&bad_attrs).unwrap_err();
+        assert_eq!(err.code, ErrorCode::JsonParseError.message());
+
+        // Null attributes on an artifact_candidate remain accepted (skipped).
+        let null_attrs = json!({
+            "objects": [{
+                "id": "cand-1",
+                "type": "artifact_candidate",
+                "attributes": null
+            }],
+            "events": []
+        });
+        assert!(artifact_candidates_from_ocel(&null_attrs).unwrap().is_empty());
     }
 }

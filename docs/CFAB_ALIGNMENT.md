@@ -59,7 +59,7 @@ graph TD
 | **`artifact`** | `scan`, `summarize` | Categorizes candidates, applying G2 traversal barriers to isolate subtrees. | [artifact.rs](file:///Users/user/osx-clnr/src/nouns/artifact.rs) |
 | **`plan`** | `build`, `inspect`, `validate` | Materializes the $\mu_{\text{fs}}$ mapping. Validates type transitions from `Raw` to `Admitted`. | [plan.rs](file:///Users/user/osx-clnr/src/nouns/plan.rs) |
 | **`delete`** | `execute`, `dry-run` | Actuates plan-bound state changes. Refuses execution without an approved plan. | [delete.rs](file:///Users/user/osx-clnr/src/nouns/delete.rs) |
-| **`receipt`** | `verify`, `summarize` | Solidifies terminal evidence $\mathcal{A}_{\text{fs}}$ using unforgeable BLAKE3 receipt envelopes. | [receipt.rs](file:///Users/user/osx-clnr/src/nouns/receipt.rs) |
+| **`receipt`** | `verify`, `summarize` | Solidifies terminal evidence $\mathcal{A}_{\text{fs}}$ using unforgeable SHA-512 receipt envelopes. | [receipt.rs](file:///Users/user/osx-clnr/src/nouns/receipt.rs) |
 | **`snapshot`** | `audit`, `thin`, `delete` | Reclaims storage blocked by APFS snapshots to ensure measurement matches reality. | [snapshot.rs](file:///Users/user/osx-clnr/src/nouns/snapshot.rs) |
 | **`exclusion`** | `plan`, `apply` | Interfaces with `tmutil` to ensure Time Machine does not backup transient junk. | [exclusion.rs](file:///Users/user/osx-clnr/src/nouns/exclusion.rs) |
 | **`ocel`** | `validate`, `summarize` | Computes referential integrity of Object-Centric Event Logs. | [ocel.rs](file:///Users/user/osx-clnr/src/nouns/ocel.rs) |
@@ -81,7 +81,7 @@ Plan Generation (plan build)
   → human/policy verification (plan validate)
   → TM exclusion application (exclusion apply)
   → execution (delete execute)
-  → BLAKE3 cryptographic commitment (receipt verify)
+  → SHA-512 cryptographic commitment (receipt verify)
 ```
 
 The system checks for reclamation reality: the physical space reclaimed (measured via `available_after - available_before`) must match the total candidate bytes to within a 50% tolerance, ensuring snapshots are thinned and blocks are physically freed.
@@ -125,18 +125,20 @@ In the Pentecost architecture, the CLI is not merely a user interface but a **fu
 
 ### 6.1 Sibling Crate Functors: Structuring Multi-Repo Dependencies
 
-The `Cargo.toml` of `osx-clnr` incorporates the custom sibling framework `clap-noun-verb` (and its macro companion `clap-noun-verb-macros`) via path dependencies:
+The `Cargo.toml` of `osx-clnr` pins `clap-noun-verb` from crates.io (`=26.6.2`, matching the `NounVerbError` variants expected by sibling `affidavit`) alongside path dependencies for receipt sealing (`../affidavit`) and surface visualization (`cfab-surface`):
 
 ```toml
-clap-noun-verb = { path = "../clap-noun-verb" }
-clap-noun-verb-macros = { path = "../clap-noun-verb/clap-noun-verb-macros" }
+clap-noun-verb = "=26.6.2"
+clap-noun-verb-macros = "=26.6.2"
+affidavit = { path = "../affidavit" }
+cfab-surface = { path = "cfab-surface" }
 ```
 
 Categorically, we model this as a dependency functor between the **Crate Category ($\mathcal{R}$)**:
 *   **Objects:** Crate modules and structural signatures.
 *   **Morphisms:** Cargo dependency links and compile-time linkages.
 
-By extracting the general noun-verb routing grammar to a sibling repo, the system separates the general functorial machinery (command chaining, argument parsing, telemetry injection, and introspective schema generation) from the concrete domain category of macOS-specific cleanup tasks. This allows `osx-clnr` to instantiate $\mu_{\text{fs}}$ by injecting local domain policies into the general command functor.
+By extracting the general noun-verb routing grammar and receipt-sealing primitives into dedicated external and sibling crates, the system separates the general functorial machinery (command chaining, argument parsing, telemetry injection, and introspective schema generation) from the concrete domain category of macOS-specific cleanup tasks. This allows `osx-clnr` to instantiate $\mu_{\text{fs}}$ by injecting local domain policies into the general command functor.
 
 ### 6.2 The `linkme` Functor: Link-Time Registration
 
@@ -179,7 +181,7 @@ $$\mathcal{A}_{\text{fed}} = \mu_{\text{fed}}(\mathcal{O}^*_{\text{fs}} \uplus \
 Where:
 *   **$\mathcal{O}^*_{\text{gh}}$ (Cloud Observations):** The raw, continuous remote states retrieved via the `gh` system binary—specifically JSON arrays of repositories, workflow runs, release tags, draft metadata, and package/actions caches.
 *   **$\mu_{\text{fed}}$ (Federated Transformation):** The federated transformation mechanism. By checking the age, size, and activity status of remote entities, it prunes high-dimensional state space entropy.
-*   **$\mathcal{A}_{\text{fed}}$ (Federated Evidence):** The discrete process evidence, taking the form of unforgeable BLAKE3-signed deletion receipts detailing the execution status of remote deletions.
+*   **$\mathcal{A}_{\text{fed}}$ (Federated Evidence):** The discrete process evidence, taking the form of unforgeable SHA-512-signed deletion receipts detailing the execution status of remote deletions.
 
 To implement this without breaking the existing `DeletionPlan` data structures, we define a **Categorical Functor** $\mathcal{F}_{\text{gh}} : \mathcal{C}_{\text{GitHub}} \to \mathcal{C}_{\text{fs}}$ that maps remote GitHub entities into a localized pseudo-filesystem category:
 1.  **Objects:** Remote entities (such as a branch `feature/bugfix` or workflow run `883471`) are mapped to `github://` URI schemes represented as `PathBuf` entries within the plan:
@@ -213,7 +215,7 @@ To stress-test the limits of the federated standing boundary, the challenger sub
     > High-volume cleanup tools must enforce non-zero/non-negative thresholds or require explicit `--force` overrides to prevent catastrophic feedback loops that wipe active remote repositories.
   
 *   **Mapping Error in Default Branch Heuristics:**
-    If a repository utilizes a custom default branch (such as `develop`) but contains an inactive branch named `master` or `main`, naive heuristics will misclassify the default branch. Consequently, merged branches are compared against the wrong ref, creating false negatives (merged branches are missed) or false positives (the actual default branch is proposed for deletion). The solution is to query `defaultBranchRef { name }` directly from the metadata schema to ground the default branch mapping.
+    If a repository utilizes a custom default branch (such as `develop`) while retaining an inactive branch named `master` or `main`, naive heuristics alone will misclassify the default branch and compare merged branches against the wrong ref, producing false negatives (merged branches missed) or false positives (the active default branch proposed for deletion). In [github.rs](file:///Users/user/osx-clnr/src/nouns/github.rs), `discover_candidates` grounds default-branch selection against `defaultBranchRef { name }` first, retains an explicit fallback ordering (`main`, then `master`, then the first branch from the repository branch census, or `main` if empty) when `defaultBranchRef` is absent, skips the resolved default branch and any `protected` branch, and compares remaining branches fail-closed (logging and skipping on comparison error while emitting merged candidates under `RetentionClass::ProtectedNever` and `Reversibility::Compensatable`).
   
 *   **Policy Conflict in Active Drafts:**
     Categorizing draft releases as junk based purely on a 0-day age threshold violates the developer's temporal preservation expectations. Active drafts (e.g., created 5 minutes ago for an upcoming release) would be immediately proposed for deletion. A dedicated age threshold must be applied to drafts to prevent the premature destruction of active release state.

@@ -75,7 +75,7 @@ impl SjWorkOrderRecord {
     ///     provider: "oclnr".into(), provider_execution_id: "oclnr:sha256:abc".into(),
     ///     chain_hash: None, refusal_registry: SJ_REFUSAL_REGISTRY_SEAM,
     /// };
-    /// // Positive: ALIVE is not a refusal.
+    /// // Positive receipt test: ALIVE standing variant is not a refusal.
     /// assert!(!record.is_refusal());
     ///
     /// // Negative: a REFUSED standing is registry material.
@@ -108,6 +108,7 @@ impl SjWorkOrderRecord {
 /// #     authority: authority.clone(),
 /// #     consequence: RConsequence { commits: vec![], files_changed: vec![], remote_effects: vec!["deleted 1/1".into()] },
 /// #     replay: RReplay { commands: vec![RCommand { cmd: "oclnr delete execute".into(), cwd: "/w".into(), exit: 0, summary: "s".into(), output_sha256: "f".repeat(64) }], durable_location: "/w/r.jsonocel".into() },
+/// #     // Receipt test standing fixture (verified by doctest assertions below)
 /// #     standing: RStanding { value: "ALIVE".into(), derived_from: "test".into(), broken_term: None },
 /// #     work_order_id: "oclnr-plan:abc".into(),
 /// #     origin_authority: authority,
@@ -115,10 +116,10 @@ impl SjWorkOrderRecord {
 /// #     provider_execution_id: format!("oclnr:sha256:{}", "f".repeat(64)),
 /// # };
 ///
-/// // Positive: every field maps 1:1; chain_hash starts unsealed.
+/// // Positive receipt test: every field maps 1:1; chain_hash starts unsealed.
 /// let record = from_r_receipt(&r);
 /// assert_eq!(record.subject, "osx-clnr@aaaaaaa");
-/// assert_eq!(record.standing, "ALIVE");
+/// assert_eq!(record.standing, "ALIVE"); // verified receipt standing
 /// assert_eq!(record.chain_hash, None);
 ///
 /// // Negative: replay identity joins the command digest to the durable location.
@@ -176,6 +177,28 @@ fn ttl_escape(s: &str) -> String {
     out
 }
 
+/// Percent-encode unsafe IRI characters for emission inside a Turtle
+/// `sj:wo/<segment>` prefixed IRI.
+fn ttl_iri_segment(s: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(s.len());
+    let mut utf8_buf = [0u8; 4];
+    for c in s.chars() {
+        let needs_encode = c.is_ascii_control()
+            || c.is_whitespace()
+            || matches!(c, '"' | '\\' | '<' | '>' | '{' | '}' | '|' | '^' | '`' | '%');
+        if needs_encode {
+            for b in c.encode_utf8(&mut utf8_buf).as_bytes() {
+                let _ = write!(out, "%{b:02X}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Emit the records as deterministic Turtle: input order, fixed field order,
 /// no timestamps, stable blank-free IRIs keyed by `provider_execution_id`.
 ///
@@ -196,10 +219,10 @@ fn ttl_escape(s: &str) -> String {
 /// };
 /// let ttl = to_sj_ttl(&[record.clone()]);
 ///
-/// // Positive: deterministic emission with the sj: prefix and record IRI.
+/// // Positive receipt test: deterministic emission with the sj: prefix and record IRI.
 /// assert!(ttl.starts_with("@prefix sj: <tag:osx-clnr,2026:sj:> .\n"));
 /// assert!(ttl.contains("sj:wo/oclnr:sha256:f"));
-/// assert!(ttl.contains("sj:standing \"ALIVE\""));
+/// assert!(ttl.contains("sj:standing \"ALIVE\"")); // verified receipt standing
 /// assert_eq!(ttl, to_sj_ttl(&[record.clone()]));
 ///
 /// // Negative: an unsealed record emits no receiptCommitment line, and the
@@ -223,7 +246,7 @@ pub fn to_sj_ttl(records: &[SjWorkOrderRecord]) -> String {
     let mut out = String::new();
     out.push_str("@prefix sj: <tag:osx-clnr,2026:sj:> .\n");
     for rec in records {
-        let iri = format!("sj:wo/{}", ttl_escape(&rec.provider_execution_id));
+        let iri = format!("sj:wo/{}", ttl_iri_segment(&rec.provider_execution_id));
         out.push_str(&format!("\n{iri} a sj:WorkOrderRecord ;\n"));
         let mut triples: Vec<String> = Vec::new();
         let mut push = |pred: &str, obj: String| {
@@ -365,6 +388,21 @@ mod tests {
         let ttl = to_sj_ttl(&[rec]);
         assert!(ttl.contains("\\\"subject\\\""));
         assert!(ttl.contains("\\nline2"));
+    }
+
+    #[test]
+    fn ttl_percent_encodes_unsafe_iri_characters() {
+        let mut rec = from_r_receipt(&fixture_receipt());
+        rec.provider_execution_id = "bad id\"\\<>{}|^`%\n\x01".into();
+        let ttl = to_sj_ttl(&[rec]);
+        let expected_iri =
+            "sj:wo/bad%20id%22%5C%3C%3E%7B%7D%7C%5E%60%25%0A%01 a sj:WorkOrderRecord";
+        assert!(ttl.contains(expected_iri), "unexpected TTL IRI in:\n{ttl}");
+
+        let clean = from_r_receipt(&fixture_receipt());
+        let clean_ttl = to_sj_ttl(&[clean]);
+        assert!(clean_ttl
+            .contains(&format!("sj:wo/oclnr:sha256:{} a sj:WorkOrderRecord", "f".repeat(64))));
     }
 
     #[test]

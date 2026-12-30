@@ -68,7 +68,7 @@ fn write_receipt_and_affidavit(dir: &Path, state: AffidavitState) -> std::path::
     std::fs::write(&receipt_path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
 
     let sealed = build_deletion_affidavit(&receipt).unwrap();
-    let mut bytes = serialize_receipt(&sealed);
+    let mut bytes = serialize_receipt(&sealed).unwrap();
 
     if let AffidavitState::Tampered = state {
         // Hand-edit chain_hash to an arbitrary value with no relation to the

@@ -32,7 +32,7 @@ at `src/domain/affidavit_integration.rs:268`) commits to the exact payload
 bytes. Mapping:
 
 ```
-affidavit chain_hash (blake3, hex)  →  sj:receipt payload commitment
+affidavit chain_hash (sha512, hex)  →  sj:receipt payload commitment
 ```
 
 - `SealedAffidavit.chain_hash` is the recomputed-then-sealed digest over the

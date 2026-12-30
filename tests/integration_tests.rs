@@ -170,7 +170,7 @@ fn test_end_to_end_artifact_scan_build_delete() {
     // 4. Execute deletion strictly matching domain deletion rules
     let start_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
+        .expect("system clock after UNIX_EPOCH")
         .as_secs();
 
     let mut results = Vec::new();
@@ -254,7 +254,7 @@ fn test_end_to_end_artifact_scan_build_delete() {
 
     let end_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
+        .expect("system clock after UNIX_EPOCH")
         .as_secs();
 
     let receipt =

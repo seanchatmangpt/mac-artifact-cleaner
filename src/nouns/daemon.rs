@@ -9,6 +9,14 @@ use dialoguer::Confirm;
 
 use crate::nouns::autoclean;
 
+/// Converts an interactive confirmation prompt outcome into a fail-closed result.
+fn resolve_confirm_outcome<E: std::fmt::Display>(
+    outcome: Result<bool, E>,
+    context_msg: &str,
+) -> anyhow::Result<bool> {
+    outcome.map_err(|e| anyhow::anyhow!("{context_msg}: {e}"))
+}
+
 #[derive(Subcommand, Debug)]
 pub enum DaemonAction {
     /// Install the oclnr background monitor as a launchd LaunchAgent
@@ -612,21 +620,26 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
             // launchd (RunAtLoad + StartInterval) — require explicit
             // confirmation before doing that, same as other destructive/
             // system-changing actions in this CLI (see `emergency --yes`).
-            let proceed = yes
-                || Confirm::new()
-                    .with_prompt(format!(
-                        "Load LaunchAgent '{}' now via `launchctl load -w`?{}",
-                        PLIST_LABEL,
-                        if trigger_autoclean {
-                            " This monitor CAN TRIGGER the capped autoclean pipeline under \
-                             disk pressure (cooldown-bounded)."
-                        } else {
-                            ""
-                        }
-                    ))
-                    .default(false)
-                    .interact()
-                    .unwrap_or(false);
+            let proceed = if yes {
+                true
+            } else {
+                resolve_confirm_outcome(
+                    Confirm::new()
+                        .with_prompt(format!(
+                            "Load LaunchAgent '{}' now via `launchctl load -w`?{}",
+                            PLIST_LABEL,
+                            if trigger_autoclean {
+                                " This monitor CAN TRIGGER the capped autoclean pipeline under \
+                                 disk pressure (cooldown-bounded)."
+                            } else {
+                                ""
+                            }
+                        ))
+                        .default(false)
+                        .interact(),
+                    "launchctl load confirmation prompt failed; skipping agent load",
+                )?
+            };
 
             if !proceed {
                 println!("Skipped launchctl load (pass --yes to load immediately).");
@@ -685,18 +698,23 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
             // confirmation before registering it with launchd, same as the
             // plain monitor install above and other system-changing actions
             // in this CLI.
-            let proceed = yes
-                || Confirm::new()
-                    .with_prompt(format!(
-                        "Load LaunchAgent '{}' now via `launchctl load -w`? This will run \
-                         `oclnr autoclean run` daily at {:02}:{:02} and CAN DELETE FILES \
-                         (non-target items capped at {} GB/run; rust target dirs are always \
-                         deleted; unknown/irreversible items are left in place).",
-                        AUTOCLEAN_PLIST_LABEL, hour, minute, max_reclaim_gb
-                    ))
-                    .default(false)
-                    .interact()
-                    .unwrap_or(false);
+            let proceed = if yes {
+                true
+            } else {
+                resolve_confirm_outcome(
+                    Confirm::new()
+                        .with_prompt(format!(
+                            "Load LaunchAgent '{}' now via `launchctl load -w`? This will run \
+                             `oclnr autoclean run` daily at {:02}:{:02} and CAN DELETE FILES \
+                             (non-target items capped at {} GB/run; rust target dirs are always \
+                             deleted; unknown/irreversible items are left in place).",
+                            AUTOCLEAN_PLIST_LABEL, hour, minute, max_reclaim_gb
+                        ))
+                        .default(false)
+                        .interact(),
+                    "launchctl load confirmation prompt failed; skipping agent load",
+                )?
+            };
 
             if !proceed {
                 println!("Skipped launchctl load (pass --yes to load immediately).");
@@ -751,15 +769,20 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
             // The gated tick deletes unattended daily (min-stale floor,
             // retention fence, cap) — explicit confirmation before
             // registering it, same as every other installer here.
-            let proceed = yes
-                || Confirm::new()
-                    .with_prompt(format!(
-                        "Load LaunchAgent '{}' now via `launchctl load -w`? This will run `autoclean run --gate drift` daily at {:02}:{:02} and CAN DELETE FILES (non-target items capped at {} GB/run, below {} GB stale-regenerable the tick NOOPs; unknown/irreversible items are left in place).",
-                        DISK_TICK_PLIST_LABEL, hour, minute, max_reclaim_gb, min_stale_gb
-                    ))
-                    .default(false)
-                    .interact()
-                    .unwrap_or(false);
+            let proceed = if yes {
+                true
+            } else {
+                resolve_confirm_outcome(
+                    Confirm::new()
+                        .with_prompt(format!(
+                            "Load LaunchAgent '{}' now via `launchctl load -w`? This will run `autoclean run --gate drift` daily at {:02}:{:02} and CAN DELETE FILES (non-target items capped at {} GB/run, below {} GB stale-regenerable the tick no-ops; unknown/irreversible items are left in place).",
+                            DISK_TICK_PLIST_LABEL, hour, minute, max_reclaim_gb, min_stale_gb
+                        ))
+                        .default(false)
+                        .interact(),
+                    "launchctl load confirmation prompt failed; skipping agent load",
+                )?
+            };
 
             if !proceed {
                 println!("Skipped launchctl load (pass --yes to load immediately).");
@@ -804,22 +827,27 @@ pub fn handle(action: DaemonAction) -> anyhow::Result<()> {
             // build dirs through the plan-bound pipeline) unattended —
             // explicit confirmation before registering it, same as the
             // other installers.
-            let proceed = yes
-                || Confirm::new()
-                    .with_prompt(format!(
-                        "Load LaunchAgent '{}' now via `launchctl load -w`? Below {} GB free it \
-                         WILL thin local snapshots{} (cooldown-bounded, receipted).",
-                        PRESSURE_PLIST_LABEL,
-                        threshold_gb,
-                        if reclaim.contains("builds") {
-                            " and delete regenerable build dirs"
-                        } else {
-                            ""
-                        }
-                    ))
-                    .default(false)
-                    .interact()
-                    .unwrap_or(false);
+            let proceed = if yes {
+                true
+            } else {
+                resolve_confirm_outcome(
+                    Confirm::new()
+                        .with_prompt(format!(
+                            "Load LaunchAgent '{}' now via `launchctl load -w`? Below {} GB free it \
+                             WILL thin local snapshots{} (cooldown-bounded, receipted).",
+                            PRESSURE_PLIST_LABEL,
+                            threshold_gb,
+                            if reclaim.contains("builds") {
+                                " and delete regenerable build dirs"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .default(false)
+                        .interact(),
+                    "launchctl load confirmation prompt failed; skipping agent load",
+                )?
+            };
 
             if !proceed {
                 println!("Skipped launchctl load (pass --yes to load immediately).");
@@ -1051,5 +1079,13 @@ mod tests {
         assert_eq!(parse_reclaim_value("builds,snapshots").unwrap(), "snapshots,builds");
         assert_eq!(parse_reclaim_value("snapshots").unwrap(), "snapshots");
         assert!(parse_reclaim_value("docker").is_err());
+    }
+
+    #[test]
+    fn resolve_confirm_outcome_fails_closed_on_prompt_error() {
+        assert!(matches!(resolve_confirm_outcome::<std::io::Error>(Ok(true), "ctx"), Ok(true)));
+        assert!(matches!(resolve_confirm_outcome::<std::io::Error>(Ok(false), "ctx"), Ok(false)));
+        let err = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof");
+        assert!(resolve_confirm_outcome(Err(err), "prompt failed").is_err());
     }
 }

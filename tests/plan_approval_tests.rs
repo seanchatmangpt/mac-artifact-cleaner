@@ -104,11 +104,13 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
     match state {
         PlanApprovalState::Unapproved => plan,
         PlanApprovalState::ApprovedUntampered => {
-            plan.approval = Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup"));
+            plan.approval =
+                Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup").unwrap());
             plan
         }
         PlanApprovalState::ApprovedThenTampered => {
-            plan.approval = Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup"));
+            plan.approval =
+                Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup").unwrap());
             // Substitute the approved item's path for a completely
             // different, never-reviewed directory -- mirrors the bug
             // report's "canary3 -> canary4" swap performed after approval.
@@ -116,7 +118,8 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
             plan
         }
         PlanApprovalState::ApprovedThenItemInjected => {
-            plan.approval = Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup"));
+            plan.approval =
+                Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup").unwrap());
             // Append a brand-new item that was never scanned or approved --
             // mirrors the bug report's hand-edited "inject canary3 as a new
             // item" attack.
@@ -136,7 +139,7 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
             // plain content hash (this is public information -- unkeyed digest, no
             // secret, reproducible by anyone who can read the plan file) and
             // write it in as `plan_hash`, with no real HMAC.
-            let forged_plain_hash = plan.content_hash();
+            let forged_plain_hash = plan.content_hash().unwrap();
             plan.approval = Some(PlanApproval {
                 approver: "attacker".to_string(),
                 approval_reason: "self-approved, never reviewed".to_string(),
@@ -150,7 +153,8 @@ fn plan_in_state(state: PlanApprovalState) -> DeletionPlan {
             // Same forgery, but the attacker also signs with a guessed key
             // (the pre-fix hardcoded literal `b"secret"`) rather than
             // leaving the HMAC field empty.
-            plan.approval = Some(plan.sign_approval(WRONG_SECRET, "attacker", "self-approved"));
+            plan.approval =
+                Some(plan.sign_approval(WRONG_SECRET, "attacker", "self-approved").unwrap());
             plan
         }
     }
@@ -246,7 +250,7 @@ fn legitimate_approve_then_delete_flow_still_works() {
     assert!(require_plan_approved(&plan, REAL_SECRET).is_err(), "sanity: starts unapproved");
 
     // Simulate `plan_approve`: sign with the real secret.
-    plan.approval = Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup"));
+    plan.approval = Some(plan.sign_approval(REAL_SECRET, "alice", "scheduled cleanup").unwrap());
 
     // Simulate `delete execute --yes`: verify with the same real secret.
     let result = require_plan_approved(&plan, REAL_SECRET);
@@ -262,7 +266,7 @@ fn fixture_states_have_distinct_content_hashes() {
     let path_tampered = plan_in_state(PlanApprovalState::ApprovedThenTampered);
     let item_injected = plan_in_state(PlanApprovalState::ApprovedThenItemInjected);
 
-    assert_ne!(untampered.content_hash(), path_tampered.content_hash());
-    assert_ne!(untampered.content_hash(), item_injected.content_hash());
-    assert_ne!(path_tampered.content_hash(), item_injected.content_hash());
+    assert_ne!(untampered.content_hash().unwrap(), path_tampered.content_hash().unwrap());
+    assert_ne!(untampered.content_hash().unwrap(), item_injected.content_hash().unwrap());
+    assert_ne!(path_tampered.content_hash().unwrap(), item_injected.content_hash().unwrap());
 }

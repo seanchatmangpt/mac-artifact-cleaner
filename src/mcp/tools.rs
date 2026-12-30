@@ -129,14 +129,13 @@ impl ApprovalMetadata {
         mac.update(self.approver.as_bytes());
         mac.update(self.approval_reason.as_bytes());
 
-        let result = mac.finalize();
-        let expected = hex::encode(result.into_bytes());
-        if expected == self.approval_signature {
-            Ok(())
-        } else {
-            Err("Approval signature verification failed: plan was modified after approval"
-                .to_string())
-        }
+        let sig_bytes = hex::decode(&self.approval_signature).map_err(|_| {
+            "Approval signature verification failed: malformed hex signature".to_string()
+        })?;
+
+        mac.verify_slice(&sig_bytes).map_err(|_| {
+            "Approval signature verification failed: plan was modified after approval".to_string()
+        })
     }
 }
 
@@ -768,8 +767,8 @@ pub struct DockerPruneOutput {
 pub struct DoctorCheckInput {
     #[serde(default)]
     pub workspace: Option<PathBuf>,
-    /// One of: architecture | substrate | doctests | privacy | domain-purity
-    /// | scan-delete-separation
+    /// One of: architecture | substrate | doctests | privacy | ocel
+    /// | domain-purity | scan-delete-separation
     pub check: String,
 }
 
@@ -829,6 +828,50 @@ mod tests {
         assert!(metadata.sign(plan_content, secret).is_ok());
         assert!(metadata.verify(plan_content, secret).is_ok());
         assert!(metadata.verify("modified", secret).is_err());
+    }
+
+    #[test]
+    fn test_approval_metadata_verify_rejects_wrong_secret() {
+        let mut metadata = ApprovalMetadata::new("tester".to_string(), "testing".to_string());
+        let plan_content = "plan content";
+
+        metadata.sign(plan_content, b"correct-secret").unwrap();
+        assert!(metadata.verify(plan_content, b"correct-secret").is_ok());
+
+        let err = metadata.verify(plan_content, b"wrong-secret").unwrap_err();
+        assert!(err.contains("plan was modified after approval"));
+    }
+
+    #[test]
+    fn test_approval_metadata_verify_rejects_single_bit_tamper_and_malformed_hex() {
+        let mut metadata = ApprovalMetadata::new("tester".to_string(), "testing".to_string());
+        let secret = b"secret";
+        let plan_content = "plan content";
+
+        metadata.sign(plan_content, secret).unwrap();
+        let valid_sig = metadata.approval_signature.clone();
+        assert_eq!(valid_sig.len(), 64);
+
+        // Flip single bit in last hex nibble
+        let mut flipped_chars: Vec<char> = valid_sig.chars().collect();
+        let last_idx = flipped_chars.len() - 1;
+        let nibble = flipped_chars[last_idx].to_digit(16).unwrap();
+        flipped_chars[last_idx] = char::from_digit(nibble ^ 1, 16).unwrap();
+        metadata.approval_signature = flipped_chars.into_iter().collect();
+        assert!(metadata.verify(plan_content, secret).is_err());
+
+        // Empty signature
+        metadata.approval_signature = String::new();
+        assert!(metadata.verify(plan_content, secret).is_err());
+
+        // Malformed non-hex signature
+        metadata.approval_signature = "not-hex".to_string();
+        let err = metadata.verify(plan_content, secret).unwrap_err();
+        assert!(err.contains("malformed hex signature"));
+
+        // Truncated signature
+        metadata.approval_signature = valid_sig[..32].to_string();
+        assert!(metadata.verify(plan_content, secret).is_err());
     }
 
     #[test]

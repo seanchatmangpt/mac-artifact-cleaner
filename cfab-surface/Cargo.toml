@@ -1,8 +1,8 @@
 [package]
 name = "cfab-surface"
-version = "26.10.22"
+version = "26.12.29"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "SurfaceGraph fabric visualization for osx-clnr."
 repository = "https://github.com/seanchatmangpt/mac-artifact-cleaner"

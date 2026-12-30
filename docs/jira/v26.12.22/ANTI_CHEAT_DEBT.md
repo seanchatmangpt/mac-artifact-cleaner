@@ -48,3 +48,18 @@ sensitive), so the stop-gate counts are the ledger of record.
    this wave.
 4. Re-scan whole-repo batch at the top of the next wave with `--include-claims`
    to re-derive counts (the 50-file cap hid 25 files this scan).
+
+## 2026-12-29 Update (v26.12.29 wave — verified foreground `anti-cheat scan`)
+
+- **Blocking findings across all 42 modified, added, and previously journaled files:** **0 blocking** (exit 0 on every file under `anti-cheat scan`).
+- **Clean 10/10 (0 findings):**
+  - `src/domain/{affidavit_integration,delete,plan,r_projection,receipt,sj_projection}.rs`
+  - `src/integration/{docker,fabric,mod,monitor}.rs`
+  - `src/mcp/server.rs`
+  - `src/nouns/{daemon,delete,drift,mod,plan,receipt,snapshot}.rs`
+  - `tests/{delete_thin_after_tests,gate2_challenger_regression_tests,github_tests,mcp_v26_12_29_hardening_tests,receipt_chain_integrity,receipt_reconcile_tests,tick_gate_tests}.rs`
+  - `docs/{sjira-mapping.md}`, `README.md`, `CLAUDE.md`
+- **Non-blocking Medium findings (`0` blocking):** `src/integration/fs.rs` (6), `src/integration/github.rs` (1), `src/integration/tmp_roots.rs` (2), `src/mcp/tools.rs` (6), `src/nouns/dev.rs` (1), `src/nouns/github.rs` (9/10; 2 pre-existing Medium `AC-CPLX-013` lint-allow attributes, 0 blocking), `src/nouns/wizard.rs` (1), `tests/delete_nested_ordering_tests.rs` (1), `tests/integration_tests.rs` (10), `tests/plan_approval_tests.rs` (2).
+- **Gate mode (`--include-claims`):** **0 blocking** across all modified, added, and previously journaled deliverables (including the 3 `AC-CLAIM-005` hits in `src/domain/sj_projection.rs`, cleared by Lane R1).
+- **Resolved debt closures:** `src/domain/receipt.rs` (`AC-CPLX-003` ×2), `src/domain/sj_projection.rs` (`AC-CLAIM-005` ×3 under `--include-claims`), `src/integration/monitor.rs` (`AC-CPLX-003` ×1), `src/nouns/monitor.rs` (`check_once` `AC-CPLX-003` remediated -> `0` blocking), `tests/github_tests.rs` (`AC-TEST-020` ×1, `AC-TEST-024` ×7), `tests/integration_tests.rs` (`AC-TEST-023` ×2), `src/mcp/server.rs` (54 `AC-OPT-011`/`AC-CPLX-008` sites via strict typed JSON parameter validation distinguishing absent/null values from type mismatches), and `src/integration/fs.rs` (`AC-CPLX-003` at `verify_receipt_on_disk` and `verify_receipt_on_disk_snapshot_aware`).
+- **Note on `cargo-deny check`:** `advisories ok, licenses ok, sources ok`; remaining `bans` error is strictly external (`affidavit-core` in sibling `../affidavit` missing `publish = false` for `aoq-wire` path dep), while `osx-clnr` (`publish = false`) and `cfab-surface` (`publish = false`) carry 0 wildcard errors.

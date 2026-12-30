@@ -1,9 +1,9 @@
 [package]
 name = "osx-clnr"
-version = "26.12.22"
+version = "26.12.29"
 edition = "2021"
-# House standard is 1.82; osx-clnr uses io::ErrorKind::StorageFull (stable 1.83).
-rust-version = "1.83"
+# Aligned with sibling affidavit 26.12.8 MSRV 1.88 (osx-clnr also uses io::ErrorKind::StorageFull from 1.83).
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Receipted macOS developer disk auditor and cleanup utility: audit, plan, delete, verify — with cryptographic receipts."
 repository = "https://github.com/seanchatmangpt/mac-artifact-cleaner"
@@ -12,6 +12,7 @@ readme = "README.md"
 keywords = ["macos", "disk", "cleanup", "receipts", "praxis"]
 categories = ["command-line-utilities", "filesystem", "development-tools"]
 default-run = "oclnr"
+publish = false
 
 [lints]
 workspace = true
@@ -60,6 +61,8 @@ linkme = "0.3"
 # features keep the `profile-cnsa2-nss` crypto profile. Root package carries
 # chain/verifier/admission/types; its host deps are clap-noun-verb + libc only.
 affidavit = { path = "../affidavit" }
+cfab-surface = { path = "cfab-surface" }
+url = { version = "2", features = ["serde"] }
 # MCP server dependencies
 hmac = "0.12"
 sha2 = "0.10"

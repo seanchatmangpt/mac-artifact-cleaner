@@ -20,11 +20,11 @@ cargo run --bin oclnr-mcp         # MCP server (11 resource-grouped tools)
 
 # Aliases (.cargo/config.toml)
 cargo dx        # all tests
-cargo sanity    # fmt → clippy → test → 4 doctor checks
+cargo sanity    # fmt → clippy → test → 7 doctor checks
 cargo doctor-arch / doctor-sub / doctor-doc / doctor-priv
 ```
 
-`scripts/sanity.sh` runs the full 8-step pipeline.
+`scripts/sanity.sh` runs the full 10-step pipeline.
 
 **Tests:** unit/doctests inline in `src/**/*.rs`; integration in `tests/`.
 
@@ -39,7 +39,7 @@ src/
 ```
 
 **Workspace members:** `osx-clnr` (root), `cfab-surface` (visualization)  
-**Path deps:** `clap-noun-verb` (sibling) — noun-verb CLI dispatch framework
+**Path deps:** `affidavit` (`../affidavit`, sibling workspace) — receipt sealing under PQC-512
 
 ### Domain purity (hard constraint)
 
@@ -56,7 +56,6 @@ src/
 | `receipt` | Receipt validation and proof generation |
 | `ocel` | OCEL v2 builders and validators |
 | `affidavit_integration` | Receipt sealing via `affidavit` crate |
-| `fabric` | SurfaceGraph fabric |
 | `tool_roots` | Tool root detection |
 | `doctor` | Self-verification and diagnostics |
 | `dcm` | Destructive Cleanup Model — `Reversibility` classification (`Reversible`/`Compensatable`/`Unknown`/`Irreversible`) threaded through `PlanItem`/`DeletionResult`/receipts |
@@ -66,8 +65,8 @@ src/
 ### Integration modules
 
 `fs`, `tmutil`, `doctor`, `github`, `docker`, `monitor`, `progress`, `backup`, `brew`,
-`config` (approval secret sourcing), `git_health`, `notify`, `ocl_store`, `scan_cache`,
-`tmp_roots`, `toolchain`, `xcode`
+`config` (approval secret sourcing), `fabric` (SurfaceGraph fabric), `git_health`, `notify`,
+`ocl_store`, `scan_cache`, `tmp_roots`, `toolchain`, `xcode`
 
 ### MCP server (`src/mcp/`)
 
@@ -181,7 +180,7 @@ oclnr receipt verify     →  deletion-receipt.jsonocel
 - **affidavit** (path `../affidavit`, 26.12.8) — Receipt sealing under PQC-512 (operator law 2026-12-21: the 256-bit digest is banned everywhere; SHA2-512 domain hashing is the replacement; `DeletionResult.sha512_hash`). Local sibling workspace, not published. Never enable `discovery`/`conformance` features — they pull `wasm4pm` which hard-pins `wasm-bindgen =0.2.100` and conflicts with chrono's transitive dep.
 - **wasm4pm-compat** — OCEL v2 types and validation
 - **ignore** — Filesystem traversal with barrier support
-- **clap-noun-verb** (path dep) — CLI framework
+- **clap-noun-verb** (`=26.6.2` crates.io pin) — CLI framework
 - **libc** — `statvfs` for free-space sampling
 - **sled** — Persistent KV store
 
@@ -193,5 +192,5 @@ oclnr receipt verify     →  deletion-receipt.jsonocel
 
 ## Gall Checkpoints
 
-G0–G11 complete as of v26.12.2 (G9 promotion rule met; `doctor plan-fix`/`apply-fix` UNSUPPORTED).  
+G0–G11 complete as of v26.12.29 (G9 promotion rule met; `doctor plan-fix`/`apply-fix` UNSUPPORTED).  
 See `docs/GALL_CHECKPOINTS.md`. Do not add capabilities without corresponding receipts.

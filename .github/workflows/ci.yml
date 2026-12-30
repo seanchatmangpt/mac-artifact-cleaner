@@ -17,8 +17,9 @@ env:
   RUSTFLAGS: "-D warnings"
 
 # osx-clnr is a macOS tool (statvfs, tmutil, launchd) and depends on the
-# sibling repo seanchatmangpt/clap-noun-verb via a `../clap-noun-verb` path
-# dep, so every job checks out both repos side by side and runs on macOS.
+# private sibling repo seanchatmangpt/affidavit (`../affidavit`), which in turn
+# depends on `../wasm4pm-contracts` and `../../smalt/crates/aoq-wire` (matching
+# Cargo.lock), so each workspace job checks out these sibling repos side by side.
 jobs:
   fmt:
     name: fmt
@@ -27,15 +28,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: osx-clnr
+      # Private sibling repo dependency at ../affidavit (and its transitive
+      # path deps ../wasm4pm-contracts and ../../smalt/crates/aoq-wire)
       - uses: actions/checkout@v4
         with:
-          repository: seanchatmangpt/clap-noun-verb
-          path: clap-noun-verb
+          repository: seanchatmangpt/affidavit
+          path: affidavit
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/wasm4pm-contracts
+          path: wasm4pm-contracts
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/smalt
+          path: smalt
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-04-15
           components: rustfmt
-      - run: cargo fmt --all --check
+      - run: cargo fmt --package osx-clnr --package cfab-surface --check
         working-directory: osx-clnr
 
   clippy:
@@ -45,10 +56,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: osx-clnr
+      # Private sibling repo dependency at ../affidavit (and its transitive
+      # path deps ../wasm4pm-contracts and ../../smalt/crates/aoq-wire)
       - uses: actions/checkout@v4
         with:
-          repository: seanchatmangpt/clap-noun-verb
-          path: clap-noun-verb
+          repository: seanchatmangpt/affidavit
+          path: affidavit
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/wasm4pm-contracts
+          path: wasm4pm-contracts
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/smalt
+          path: smalt
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-04-15
@@ -66,10 +87,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: osx-clnr
+      # Private sibling repo dependency at ../affidavit (and its transitive
+      # path deps ../wasm4pm-contracts and ../../smalt/crates/aoq-wire)
       - uses: actions/checkout@v4
         with:
-          repository: seanchatmangpt/clap-noun-verb
-          path: clap-noun-verb
+          repository: seanchatmangpt/affidavit
+          path: affidavit
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/wasm4pm-contracts
+          path: wasm4pm-contracts
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/smalt
+          path: smalt
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-04-15
@@ -77,6 +108,8 @@ jobs:
         with:
           workspaces: osx-clnr
       - run: cargo test --workspace
+        working-directory: osx-clnr
+      - run: cargo test --doc
         working-directory: osx-clnr
 
   deny:
@@ -86,10 +119,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: osx-clnr
+      # Private sibling repo dependency at ../affidavit (and its transitive
+      # path deps ../wasm4pm-contracts and ../../smalt/crates/aoq-wire)
       - uses: actions/checkout@v4
         with:
-          repository: seanchatmangpt/clap-noun-verb
-          path: clap-noun-verb
+          repository: seanchatmangpt/affidavit
+          path: affidavit
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/wasm4pm-contracts
+          path: wasm4pm-contracts
+      - uses: actions/checkout@v4
+        with:
+          repository: seanchatmangpt/smalt
+          path: smalt
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: osx-clnr/Cargo.toml

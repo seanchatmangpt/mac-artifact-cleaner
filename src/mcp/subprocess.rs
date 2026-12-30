@@ -790,9 +790,18 @@ pub fn parse_jsonocel_output(output: &str) -> Result<Value, ErrorResponse> {
     // Accept that shape first; it previously fell through to the line-delimited
     // parser below, which found no `objectType` lines and returned an empty log.
     if let Ok(doc) = serde_json::from_str::<Value>(output) {
-        if doc.get("objects").is_some_and(Value::is_array) {
+        if doc.is_object() && doc.get("objects").is_some_and(Value::is_array) {
             return Ok(doc);
         }
+        if doc.is_object() && doc.get("objectType").is_some() {
+            return Ok(serde_json::json!({ "objects": [doc], "events": [] }));
+        }
+        if doc.is_object() && doc.get("eventType").is_some() {
+            return Ok(serde_json::json!({ "objects": [], "events": [doc] }));
+        }
+        return Err(ErrorResponse::json_parse_error(
+            "expected OCEL object with array `objects` field",
+        ));
     }
 
     // Otherwise JSONOCEL is line-delimited JSON
@@ -806,12 +815,12 @@ pub fn parse_jsonocel_output(output: &str) -> Result<Value, ErrorResponse> {
     let mut all_events = Vec::new();
 
     for line in lines {
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            if value.get("objectType").is_some() {
-                all_objects.push(value);
-            } else if value.get("eventType").is_some() {
-                all_events.push(value);
-            }
+        let value = serde_json::from_str::<Value>(line)
+            .map_err(|e| ErrorResponse::json_parse_error(&format!("invalid JSONOCEL line: {e}")))?;
+        if value.get("objectType").is_some() {
+            all_objects.push(value);
+        } else if value.get("eventType").is_some() {
+            all_events.push(value);
         }
     }
 
@@ -883,6 +892,29 @@ mod tests {
         let val = result.unwrap();
         assert_eq!(val["objects"].as_array().unwrap().len(), 1);
         assert_eq!(val["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parse_jsonocel_output_rejects_non_ocel_json_and_garbage_lines() {
+        for bad in ["{}", "[]", "123", "null", r#"{"objects": "not-an-array"}"#, r#"{"foo": 1}"#] {
+            let err = parse_jsonocel_output(bad)
+                .expect_err(&format!("expected error for non-OCEL JSON `{bad}`"));
+            assert_eq!(err.code, ErrorCode::JsonParseError.message());
+        }
+
+        let garbage_jsonl = "{\"objectType\":\"x\"}\nnot valid json\n";
+        let err = parse_jsonocel_output(garbage_jsonl)
+            .expect_err("expected error for garbage line in JSONL");
+        assert_eq!(err.code, ErrorCode::JsonParseError.message());
+
+        // Single-line JSONL records still parse cleanly.
+        let single_obj = parse_jsonocel_output(r#"{"objectType":"x","id":"1"}"#).unwrap();
+        assert_eq!(single_obj["objects"].as_array().unwrap().len(), 1);
+        assert_eq!(single_obj["events"].as_array().unwrap().len(), 0);
+
+        let single_evt = parse_jsonocel_output(r#"{"eventType":"y","id":"2"}"#).unwrap();
+        assert_eq!(single_evt["objects"].as_array().unwrap().len(), 0);
+        assert_eq!(single_evt["events"].as_array().unwrap().len(), 1);
     }
 
     /// Write a trivial executable stub at `path` that just echoes its own

@@ -1,5 +1,27 @@
 # Changelog
 
+## 26.12.29
+
+### Changed
+- Fail-closed hardening across planning, receipt sealing, and verification:
+  - `DeletionPlan::content_hash` and `sign_approval` now return `Result<_, String>` rather than falling back to empty hashes on serialization errors, and `verify_approval` propagates `content_hash()?`.
+  - `affidavit_integration::build_deletion_affidavit` validates every `Some(hex)` entry in `results[i].sha512_hash` via `Sha512Hash::try_from_hex`; `verify_chain_hash` fails closed when `stored` is `None`; `content_address` and `serialize_receipt` propagate errors via `anyhow::Result`.
+  - `mcp::tools::ApprovalMetadata::verify` uses constant-time `mac.verify_slice(&sig_bytes)` with explicit malformed-hex rejection.
+  - `integration::fs::find_large_files` uses `is_same_device_entry(meta_dev, root_dev)` to fail closed (`false`) on stat errors instead of assuming the same device.
+  - `nouns::wizard` and `nouns::dev` interactive `Confirm` prompts default to `false` and fail closed on prompt/EOF errors via `resolve_confirm_outcome`.
+  - `nouns::receipt` enforces a readable, valid `.affidavit.json` sidecar with a string `chain_hash` on `verify`, restricts missing-sidecar bootstrap minting on `certify` to explicit `--out` targets, and writes `--out` only when `verdict.accepted`.
+- Workspace crate versions bumped to `26.12.29` (`osx-clnr` and `cfab-surface`) and MSRV raised to Rust `1.88` to match sibling `affidavit` (`26.12.8`).
+- Relocated `fabric` adapter to `src/integration/fabric.rs` with `cfab-surface` wired.
+- Moved exact per-path multiset parity into `DeletionReceipt::verify_with_context`.
+- Aligned CI (`../affidavit`), `typos.toml`, `deny.toml`, `scripts/sanity.sh`, and documentation with `v26.12.29` and SHA-512 PQC law.
+
+### Fixed
+- MCP server hardening in `src/mcp/server.rs`: fixed `receipt(action: "verify", seal: true, confirm: true)` bootstrap ordering when an `.affidavit.json` sidecar does not yet exist, and replaced `.get(...).and_then(Value::as_*)` parameter extraction with strict typed JSON validation distinguishing absent/null values from type mismatches.
+- Resolved `tests/receipt_reconcile_tests.rs` `serialize_receipt(&sealed)` signature alignment and removed stray 0-byte tracked files (`src/integration/agent_res`, `tests/agents`).
+- Added `oclnr --version` CLI flag support on `Cli` and enforced duplicate-item count-mismatch checks even when informational receipt issues (`PathRecreated`, `SnapshotPinned`) are present.
+- Fixed `github` delete confirmation test/executor boundary.
+- Gate 2 hardening fixes: validated `monitor` `threshold_gb`/`margin_gb` bounds, hardened `integration::fabric` GitHub/root/duplicate handling and `Relation::try_new`, propagated `dev`/`wizard`/`daemon`/`github` confirmation and `list_repositories` errors, enforced MCP negative `top_n`/`max_reclaim_gb` checks, strict OCEL validation, and `doctor(ocel)`, sanitized `sj_projection` IRIs, and added CI checkouts for transitive sibling repos (`wasm4pm-contracts`, `smalt`).
+
 ## 26.12.22
 
 ### Added
@@ -8,7 +30,7 @@
   - `plan build --verify-file-age` (opt-in; forced by the gated tick): file-level age gate — a candidate whose newest file mtime falls inside `--ignore-recent-hours` is dropped with a printed reason, closing the dir-level-age loophole where a 161 GB "stale" plan was all file-level fresh.
   - Retention taxonomy (`domain/retention.rs`): `RetentionClass` on every `PlanItem`/`DeletionResult` — ProtectedNever fences archives, chat-transcript trees, VM bundles, editor extensions, package stores, live-cwd trees, and `~/fmam` (N09); HumanDecision covers antigravity conversations/brain-fresh; StaleRegenerable reuses the reversibility classifier. CLI and MCP plan approve gain `--acknowledge-retention` / `acknowledge_retention` escape hatch; the tick filters to StaleRegenerable before planning, so it never signs a fenced plan.
   - `agents {report,scan}` — agent session-residue observation (antigravity brain/conversations, Claude `.claude/projects` transcripts, ocel-hot). Scan appends a growth baseline (`~/.oclnr/agents/scans.jsonl`); stale brain + stale ocel-hot surface as candidates; chat classes never do. Observation only: never deletes.
-  - Gated tick: `autoclean run --gate drift --min-stale-gb N` — records its own baseline sample even on NOOP, escalates on lower-side SPC signals by tightening the cap (`min(cap, overshoot/GiB)`), filters retention-fenced items, NOOPs below the min-stale floor (launchd-safe exit 0), and commits a JSONL ledger line + tick OCEL at every terminal outcome (`~/.oclnr/tick-ledger.jsonl`, standing noop/alive/partial/blocked + escalated flag).
+  - Gated tick: `autoclean run --gate drift --min-stale-gb N` — records its own baseline sample even on NOOP, escalates on lower-side SPC signals by tightening the cap (`min(cap, overshoot/GiB)`), filters retention-fenced items, no-ops below the min-stale floor (launchd-safe exit 0), and commits a JSONL ledger line + tick OCEL at every terminal outcome (`~/.oclnr/tick-ledger.jsonl`, standing noop/alive/partial/blocked + escalated flag).
   - `daemon install-disk-tick` — `com.oclnr.dtick` daily LaunchAgent (default 04:30) running the gated tick; argv preflight-verified against the installing binary (a stale build cannot register a crash-looping agent).
   - `receipt verify --reconcile-tolerance` (default 0.10): tolerant delta reconciliation — the measured df delta must witness the freed claim or the freed+snapshot-reclaimed claim (snapshot sidecar `<stem>-snapshot-receipt.jsonocel`) within tolerance; only Unexplained fails verify; no sidecars → byte-identical legacy behavior. MCP `receipt(action: verify)` forwards the optional tolerance.
   - MCP `drift` + `agents` tools (now 11 resource-grouped tools): drift signals surface as DATA (`verdict: in_control | insufficient_series | signal` + signals array), never as MCP errors — exit 2 is a CLI-only convention.

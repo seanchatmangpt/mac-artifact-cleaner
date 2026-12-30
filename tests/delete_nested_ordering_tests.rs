@@ -65,7 +65,8 @@ fn write_nested_plan(root: &std::path::Path, plan_path: &std::path::Path) {
     ];
 
     let mut plan = DeletionPlan::new(vec![root.to_path_buf()], false, false, items, vec![]);
-    plan.approval = Some(plan.sign_approval(TEST_SECRET, "test", "nested ordering regression"));
+    plan.approval =
+        Some(plan.sign_approval(TEST_SECRET, "test", "nested ordering regression").unwrap());
 
     fs::write(plan_path, serde_json::to_string_pretty(&plan).unwrap()).expect("write plan file");
 }

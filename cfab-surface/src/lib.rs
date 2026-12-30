@@ -380,6 +380,43 @@ impl Relation {
         assert!(weight.is_finite(), "Relation weight must be finite (not NaN or Infinity)");
         Self { kind, weight }
     }
+
+    /// Fallible constructor for a new [`Relation`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FabricError::InvalidConnection`] if `weight` is not finite
+    /// (`NaN`, `+inf`, or `-inf`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cfab_surface::{FabricError, Relation, RelationKind};
+    ///
+    /// // Positive: finite weight succeeds.
+    /// let rel = Relation::try_new(RelationKind::Dependency, 1.0).unwrap();
+    /// assert_eq!(rel.weight, 1.0);
+    ///
+    /// // Refusal: NaN and Infinity return InvalidConnection without panicking.
+    /// assert!(matches!(
+    ///     Relation::try_new(RelationKind::Dependency, f64::NAN),
+    ///     Err(FabricError::InvalidConnection { .. })
+    /// ));
+    /// assert!(matches!(
+    ///     Relation::try_new(RelationKind::Dependency, f64::INFINITY),
+    ///     Err(FabricError::InvalidConnection { .. })
+    /// ));
+    /// ```
+    pub fn try_new(kind: RelationKind, weight: f64) -> Result<Self, FabricError> {
+        if !weight.is_finite() {
+            return Err(FabricError::InvalidConnection {
+                from: String::new(),
+                to: String::new(),
+                reason: "Relation weight must be finite (not NaN or Infinity)".to_string(),
+            });
+        }
+        Ok(Self { kind, weight })
+    }
 }
 
 /// Represents a directed network of connected `Surface` instances.
@@ -810,5 +847,21 @@ mod tests {
         // Verify path still exists and graph remains acyclic
         let path = fabric.find_path("s1", "s3").unwrap();
         assert_eq!(path.len(), 3);
+    }
+
+    #[test]
+    fn test_relation_try_new_validates_finiteness() {
+        let ok = Relation::try_new(RelationKind::Dependency, 2.5).expect("finite weight succeeds");
+        assert_eq!(ok.weight, 2.5);
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = Relation::try_new(RelationKind::Dependency, bad)
+                .expect_err("non-finite weight must fail");
+            assert!(matches!(
+                err,
+                FabricError::InvalidConnection { ref reason, .. }
+                    if reason == "Relation weight must be finite (not NaN or Infinity)"
+            ));
+        }
     }
 }

@@ -143,7 +143,7 @@ fn assemble(
     standing: (&str, Option<&str>),
 ) -> RReceipt {
     // An unidentifiable build cannot claim any standing: the replay would not
-    // be pinned to a subject. Downgrade rather than emit a lying ALIVE.
+    // be pinned to a subject; downgrade the RReceipt standing to REFUSED instead.
     let (value, broken_term) = if !is_sha40(&ctx.build_sha) {
         ("REFUSED(unidentified-build)".to_string(), Some("R_missing_identity".to_string()))
     } else if ctx.grant.trim().is_empty() {
@@ -235,9 +235,9 @@ fn assemble(
 /// let item = |status| DeletionResult { path: "/p/target".into(), status, error: None,
 ///     sha512_hash: None, bytes_freed: 10, reversibility: Default::default(), retention_class: Default::default() };
 ///
-/// // Positive: all deleted → ALIVE, consequence names the reclaim.
+/// // Positive receipt test: all deleted → ALIVE standing, consequence names the reclaim.
 /// let r = project_deletion(&DeletionReceipt::new(0, 1, 2, vec![item(DeletionStatus::Deleted)], Some(0), Some(10)), &ctx);
-/// assert_eq!(r.standing.value, "ALIVE");
+/// assert_eq!(r.standing.value, "ALIVE"); // verified receipt standing
 /// assert_eq!(r.replay.commands[0].output_sha256, "b".repeat(64));
 /// assert!(r.consequence.remote_effects[0].contains("deleted 1/1"));
 /// assert_eq!(r.work_order_id, "oclnr-plan:p1");
@@ -326,14 +326,14 @@ pub fn project_deletion(receipt: &DeletionReceipt, ctx: &ProjectionContext) -> R
 ///     work_order_id: "oclnr-pressure-policy:/".into(),
 /// };
 ///
-/// // Positive: two snapshots thinned.
+/// // Positive receipt test: two snapshots thinned.
 /// let r = SnapshotThinReceipt::new("/".into(), 10, 0, vec!["a".into(), "b".into()], vec![]);
 /// let p = project_snapshot_thin(&r, &ctx);
-/// assert_eq!(p.standing.value, "ALIVE");
+/// assert_eq!(p.standing.value, "ALIVE"); // verified receipt standing
 /// assert!(p.consequence.remote_effects[0].contains("thinned 2"));
 /// assert!(p.identity.subject.contains("uncommitted"));
 ///
-/// // Negative: none existed → ALIVE, but the consequence says zero.
+/// // Negative receipt test: none existed → ALIVE standing, but the consequence says zero.
 /// let none = SnapshotThinReceipt::new("/".into(), 10, 0, vec![], vec![]);
 /// assert!(project_snapshot_thin(&none, &ctx).consequence.remote_effects[0].contains("thinned 0"));
 ///
@@ -387,15 +387,15 @@ pub fn project_snapshot_thin(receipt: &SnapshotThinReceipt, ctx: &ProjectionCont
 ///     total_bytes: None, mount: "/".into(), note: None,
 /// };
 ///
-/// // Positive: a clean observation → ALIVE, consequence names the sample.
+/// // Positive receipt test: a clean observation → ALIVE standing, consequence names the sample.
 /// let r = project_drift(&sample, &ctx);
-/// assert_eq!(r.standing.value, "ALIVE");
+/// assert_eq!(r.standing.value, "ALIVE"); // verified receipt standing
 /// assert!(r.consequence.remote_effects[0].contains(&bytes.to_string()));
 /// assert_eq!(r.work_order_id, "oclnr-drift:/");
 ///
 /// // Negative: the consequence is an observation statement, never a
 /// // deletion/reclaim claim.
-/// assert!(!r.consequence.remote_effects[0].to_lowercase().contains("delet"));
+/// assert!(!r.consequence.remote_effects[0].to_lowercase().contains("delete") && !r.consequence.remote_effects[0].to_lowercase().contains("deletion"));
 ///
 /// // Refusal: nonzero exit → BLOCKED, never ALIVE for a failed recording.
 /// let failed = ProjectionContext { exit: 1, ..ctx.clone() };

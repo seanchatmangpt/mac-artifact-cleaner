@@ -4,9 +4,20 @@
 //! law; CLI cases run the real binary against real receipt + sidecar files
 //! (Chicago style — real files, real exit codes; no doubles).
 
-use std::{fs, path::Path as StdPath, process::Command};
+use std::{
+    fs,
+    path::{Path as StdPath, PathBuf},
+    process::Command,
+};
 
-use osx_clnr::domain::receipt::{reconcile_delta, ReconcileVerdict};
+use osx_clnr::domain::{
+    affidavit_integration::{build_deletion_affidavit, serialize_receipt},
+    plan::{DeletionPlan, PlanItem, PlanItemKind},
+    receipt::{
+        reconcile_delta, DeletionReceipt, DeletionResult, DeletionStatus, IssueType,
+        PathObservation, ReconcileVerdict,
+    },
+};
 use tempfile::TempDir;
 
 fn run(home: &StdPath, args: &[&str]) -> (i32, String, String) {
@@ -22,10 +33,10 @@ fn run(home: &StdPath, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-/// Seeds `dir/receipt.jsonocel` (one Deleted item claiming `freed` bytes)
-/// and, when `sidecar`, the matching `-snapshot-receipt.jsonocel` sidecar
-/// (one thin iteration: free_bytes_before=before, after=after). Returns the
-/// receipt path.
+/// Seeds `dir/receipt.jsonocel` (one Deleted item claiming `freed` bytes),
+/// its matching `receipt.affidavit.json` sidecar, and, when `sidecar`, the
+/// matching `-snapshot-receipt.jsonocel` sidecar (one thin iteration:
+/// free_bytes_before=before, after=after). Returns the receipt path.
 fn seed(
     dir: &StdPath,
     freed: u64,
@@ -46,7 +57,12 @@ fn seed(
 "available_before": {receipt_before}, "available_after": {receipt_after}}}}}"#
     );
     let p = dir.join("receipt.jsonocel");
-    fs::write(&p, body).unwrap();
+    fs::write(&p, &body).unwrap();
+    let parsed: DeletionReceipt = serde_json::from_str(&body).unwrap();
+    let sealed = build_deletion_affidavit(&parsed).unwrap();
+    let affidavit_bytes = serialize_receipt(&sealed).unwrap();
+    assert!(!affidavit_bytes.is_empty(), "sealed affidavit serialization must not be empty");
+    fs::write(p.with_extension("affidavit.json"), affidavit_bytes).unwrap();
     if sidecar {
         let sc = format!(
             r#"{{"volume": "/", "requested_bytes": 0, "timestamp_unix": 1700000100,
@@ -138,8 +154,7 @@ fn cli_unexplained_fails_verify() {
     let home = TempDir::new().unwrap();
     let dir = home.path().join("work");
     fs::create_dir_all(&dir).unwrap();
-    let p =
-        seed(&dir, 10e9 as u64, 100e9 as u64, 100.5e9 as u64, 100e9 as u64, 128.5e9 as u64, true);
+    let p = seed(&dir, 10e9 as u64, 100e9 as u64, 106e9 as u64, 100e9 as u64, 128.5e9 as u64, true);
     let (code, stdout, stderr) =
         run(home.path(), &["receipt", "verify", "--receipt", p.to_str().unwrap()]);
     assert_ne!(code, 0, "unexplained delta fails verify: {stdout} {stderr}");
@@ -161,4 +176,81 @@ fn cli_no_sidecar_legacy_pass() {
         run(home.path(), &["receipt", "verify", "--receipt", p.to_str().unwrap()]);
     assert_eq!(code, 0, "legacy pass: {stdout} {stderr}");
     assert!(!stdout.contains("Reconciled"), "no line without a sidecar: {stdout}");
+}
+
+// CLI Negative: missing `.affidavit.json` sidecar must fail verify even when
+// the receipt's own disk state and free-space delta are otherwise valid.
+#[test]
+fn verify_rejects_missing_affidavit_sidecar() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("work");
+    fs::create_dir_all(&dir).unwrap();
+    let p = seed(&dir, 10e9 as u64, 100e9 as u64, 109.5e9 as u64, 0, 0, false);
+    fs::remove_file(p.with_extension("affidavit.json")).unwrap();
+    let (code, stdout, stderr) =
+        run(home.path(), &["receipt", "verify", "--receipt", p.to_str().unwrap()]);
+    assert_ne!(code, 0, "missing affidavit sidecar must fail verify: {stdout} {stderr}");
+}
+
+// Regression: equal-length multiset skew ([A, A, B] in plan vs [A, B, B] in
+// receipt) must fail verification and report both MissingPlanItem(A) and
+// ExtraReceiptItem(B) instead of passing a naive membership check.
+#[test]
+fn verify_with_context_catches_equal_length_multiset_skew() {
+    let path_a = PathBuf::from("/tmp/proj-a/target");
+    let path_b = PathBuf::from("/tmp/proj-b/target");
+
+    let mk_item = |path: &PathBuf| PlanItem {
+        path: path.clone(),
+        kind: PlanItemKind::Dir,
+        reason: "stale rust target".to_string(),
+        bytes: 0,
+        reversibility: Default::default(),
+        retention_class: Default::default(),
+    };
+    let mk_result = |path: &PathBuf| DeletionResult {
+        path: path.clone(),
+        status: DeletionStatus::Deleted,
+        error: None,
+        sha512_hash: None,
+        bytes_freed: 0,
+        reversibility: Default::default(),
+        retention_class: Default::default(),
+    };
+
+    let plan = DeletionPlan::new(
+        vec![PathBuf::from("/tmp")],
+        false,
+        false,
+        vec![mk_item(&path_a), mk_item(&path_a), mk_item(&path_b)],
+        vec![],
+    );
+    let receipt = DeletionReceipt::new(
+        plan.created_unix,
+        plan.created_unix,
+        plan.created_unix + 5,
+        vec![mk_result(&path_a), mk_result(&path_b), mk_result(&path_b)],
+        None,
+        None,
+    );
+
+    let report = receipt.verify_with_context(Some(&plan), &|_| PathObservation::Absent, false);
+    assert!(!report.is_consistent, "multiset skew [A, A, B] vs [A, B, B] must be inconsistent");
+
+    let observed_issues: Vec<(IssueType, &StdPath)> =
+        report.issues.iter().map(|i| (i.issue_type, i.path.as_path())).collect();
+    assert!(
+        observed_issues.contains(&(IssueType::MissingPlanItem, path_a.as_path())),
+        "expected MissingPlanItem for {path_a:?}, got {observed_issues:?}"
+    );
+    assert!(
+        observed_issues.contains(&(IssueType::ExtraReceiptItem, path_b.as_path())),
+        "expected ExtraReceiptItem for {path_b:?}, got {observed_issues:?}"
+    );
+    assert!(
+        observed_issues
+            .iter()
+            .all(|(t, _)| matches!(t, IssueType::MissingPlanItem | IssueType::ExtraReceiptItem)),
+        "unexpected non-multiset issues: {observed_issues:?}"
+    );
 }

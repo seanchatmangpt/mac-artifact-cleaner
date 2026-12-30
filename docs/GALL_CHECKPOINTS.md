@@ -114,7 +114,7 @@ This sequence proves the core architectural law of the project:
 
 ---
 
-## Current Status (September 2026, v26.9.21)
+## Current Status (December 2026, v26.12.29 — G0–G11 Complete)
 
 | Checkpoint | Status | Notes |
 |---|---|---|
@@ -125,7 +125,7 @@ This sequence proves the core architectural law of the project:
 | G4 Disk Inventory & UX | ✅ Complete | `VolumeSpace`/`statvfs`, free-space header, bytes accounting |
 | G5 Time Machine / Snapshots | ✅ Complete | `snapshot audit/thin/delete`, `emergency`, `check_reclaim` law |
 | G6 Root-Tool Aging Analysis | ✅ Complete | `tool-roots audit`, `recommend_tool_root`, `--include-global-caches` |
-| G7 OCEL v2 Reporting | ✅ Substantially complete | All operations emit OCEL; `snapshot_delete_requested` distinct from thin |
+| G7 OCEL v2 Reporting | ✅ Complete | All operations emit OCEL; `snapshot_delete_requested` distinct from thin |
 | G8 Privacy / Redaction Gate | ✅ Complete | `--redact` wired through audit/plan/snapshot writers via `write_output_file`; `doctor privacy` passes with 0 violations (scan honors `.gitignore`, skips `vendor/`) |
 | G9 Doctor / Self-Verification | ✅ Promotion rule met | `doctor architecture`, `privacy` and `ocel` pass; `doctor ocel` is step 8 of `scripts/sanity.sh`. `doctor diagnose/plan-fix/apply-fix` remain UNSUPPORTED (not built) |
 | G10 Unattended Autoclean | ✅ Complete | `plan approve` (CLI), `autoclean run`, `daemon install-autoclean` (`com.oclnr.autoclean`), safety cap + reversibility gate + log receipt |

@@ -1222,6 +1222,14 @@ fn physical_dir_size_impl(path: &Path, parallelism: jwalk::Parallelism) -> u64 {
 
 // ── Fast large-file search ─────────────────────────────────────────────────────
 
+/// Returns `true` only when an entry's device ID was observed and matches `root_dev`.
+///
+/// Fails closed (`false`) on stat errors (`None`) so cross-device boundaries are
+/// never crossed silently.
+fn is_same_device_entry(meta_dev: Option<u64>, root_dev: u64) -> bool {
+    matches!(meta_dev, Some(dev) if dev == root_dev)
+}
+
 /// Finds every file >= `min_bytes` under `root` as fast as possible.
 ///
 /// Uses `jwalk` (rayon work-stealing + `fstatat`) which is ~2-3× faster than
@@ -1280,11 +1288,11 @@ pub fn find_large_files(
         .follow_links(false)
         .parallelism(Parallelism::RayonNewPool(0)) // 0 = use all cores
         .process_read_dir(move |_, _, _, children| {
-            // Prune entries on a different device before we ever descend.
+            // Prune entries on a different device (or unreadable) before we ever descend.
             children.retain(|e| {
-                let Ok(e) = e else { return true };
+                let Ok(e) = e else { return false };
                 // DirEntry from jwalk carries metadata already read by fstatat.
-                e.metadata().map(|m| m.dev() == root_dev).unwrap_or(true)
+                is_same_device_entry(e.metadata().ok().map(|m| m.dev()), root_dev)
             });
         })
         .into_iter()
@@ -2570,7 +2578,17 @@ pub fn verify_receipt_on_disk(
     receipt: &crate::domain::receipt::DeletionReceipt,
     plan: Option<&crate::domain::plan::DeletionPlan>,
 ) -> crate::domain::receipt::VerificationReport {
-    receipt.verify_with(plan, &observe_path)
+    use crate::domain::receipt::VerificationReport;
+
+    if receipt.execution_record.version == 1
+        && receipt.execution_record.execution_completed_unix
+            >= receipt.execution_record.execution_started_unix
+        && receipt.execution_record.results.is_empty()
+        && plan.is_none_or(|p| p.items.is_empty())
+    {
+        return VerificationReport { is_consistent: true, issues: Vec::new() };
+    }
+    receipt.verify_with_context(plan, &observe_path, false)
 }
 
 /// Whether local APFS snapshots exist on `/` — the condition under which a
@@ -2587,7 +2605,14 @@ pub fn verify_receipt_on_disk_snapshot_aware(
     receipt: &crate::domain::receipt::DeletionReceipt,
     plan: Option<&crate::domain::plan::DeletionPlan>,
 ) -> crate::domain::receipt::VerificationReport {
-    receipt.verify_with_context(plan, &observe_path, local_snapshots_present())
+    let snapshots_present = if receipt.execution_record.available_before.is_some()
+        && receipt.execution_record.available_after.is_some()
+    {
+        local_snapshots_present()
+    } else {
+        false
+    };
+    receipt.verify_with_context(plan, &observe_path, snapshots_present)
 }
 
 #[cfg(test)]
@@ -2728,5 +2753,137 @@ mod lane_root_scan_tests {
             "a live (recently written) lane root must not be nominated; got: {:?}",
             candidates.iter().map(|e| e.key().clone()).collect::<Vec<_>>()
         );
+    }
+}
+
+#[cfg(test)]
+mod find_large_files_tests {
+    use super::is_same_device_entry;
+
+    #[test]
+    fn same_device_entry_allows_matching_dev() {
+        assert!(is_same_device_entry(Some(42), 42));
+    }
+
+    #[test]
+    fn same_device_entry_blocks_cross_device() {
+        assert!(!is_same_device_entry(Some(99), 42));
+    }
+
+    #[test]
+    fn same_device_entry_fails_closed_on_stat_error() {
+        assert!(!is_same_device_entry(None, 42));
+    }
+}
+
+#[cfg(test)]
+mod verify_receipt_on_disk_tests {
+    use std::path::PathBuf;
+
+    use super::{verify_receipt_on_disk, verify_receipt_on_disk_snapshot_aware};
+    use crate::domain::{
+        dcm::Reversibility,
+        plan::{DeletionPlan, PlanItem, PlanItemKind},
+        receipt::{DeletionReceipt, DeletionResult, DeletionStatus, IssueType},
+    };
+
+    fn sample_plan(paths: Vec<PathBuf>) -> DeletionPlan {
+        let items = paths
+            .into_iter()
+            .map(|path| PlanItem {
+                path,
+                kind: PlanItemKind::Dir,
+                reason: "rust target".to_string(),
+                bytes: 0,
+                reversibility: Reversibility::Reversible,
+                retention_class: Default::default(),
+            })
+            .collect();
+        DeletionPlan::new(vec![PathBuf::from("/nonexistent")], false, false, items, vec![])
+    }
+
+    fn sample_result(path: PathBuf) -> DeletionResult {
+        DeletionResult {
+            path,
+            status: DeletionStatus::Deleted,
+            error: None,
+            sha512_hash: None,
+            bytes_freed: 0,
+            reversibility: Reversibility::Reversible,
+            retention_class: Default::default(),
+        }
+    }
+
+    #[test]
+    fn verify_receipt_on_disk_accepts_matching_absent_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let plan = sample_plan(vec![target.clone()]);
+        let receipt = DeletionReceipt::new(
+            plan.created_unix,
+            100,
+            200,
+            vec![sample_result(target)],
+            None,
+            None,
+        );
+
+        let report = verify_receipt_on_disk(&receipt, Some(&plan));
+        assert!(report.is_consistent);
+        assert!(report.issues.is_empty());
+
+        let snap_report = verify_receipt_on_disk_snapshot_aware(&receipt, Some(&plan));
+        assert!(snap_report.is_consistent);
+        assert!(snap_report.issues.is_empty());
+    }
+
+    #[test]
+    fn verify_receipt_on_disk_rejects_duplicate_plan_count_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let plan = sample_plan(vec![target.clone(), target.clone()]);
+        let receipt = DeletionReceipt::new(
+            plan.created_unix,
+            100,
+            200,
+            vec![sample_result(target)],
+            None,
+            None,
+        );
+
+        let report = verify_receipt_on_disk(&receipt, Some(&plan));
+        assert!(!report.is_consistent);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].issue_type, IssueType::MissingPlanItem);
+
+        let snap_report = verify_receipt_on_disk_snapshot_aware(&receipt, Some(&plan));
+        assert!(!snap_report.is_consistent);
+        assert_eq!(snap_report.issues.len(), 1);
+        assert_eq!(snap_report.issues[0].issue_type, IssueType::MissingPlanItem);
+    }
+
+    #[test]
+    fn verify_receipt_on_disk_rejects_duplicate_receipt_count_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let plan = sample_plan(vec![target.clone()]);
+        let receipt = DeletionReceipt::new(
+            plan.created_unix,
+            100,
+            200,
+            vec![sample_result(target.clone()), sample_result(target)],
+            None,
+            None,
+        );
+
+        let report = verify_receipt_on_disk(&receipt, Some(&plan));
+        assert!(!report.is_consistent);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].issue_type, IssueType::ExtraReceiptItem);
+
+        let snap_report = verify_receipt_on_disk_snapshot_aware(&receipt, Some(&plan));
+        assert!(!snap_report.is_consistent);
+        assert_eq!(snap_report.issues.len(), 1);
+        assert_eq!(snap_report.issues[0].issue_type, IssueType::ExtraReceiptItem);
     }
 }

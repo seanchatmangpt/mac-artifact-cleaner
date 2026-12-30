@@ -67,9 +67,8 @@ fn seal_snapshot_receipt(
     let verdict = crate::domain::affidavit_integration::certify(&affidavit_receipt);
     let affidavit_path = receipt_path.with_extension("affidavit.json");
     let affidavit_json = String::from_utf8(
-        crate::domain::affidavit_integration::serialize_receipt(&affidavit_receipt),
-    )
-    .unwrap_or_default();
+        crate::domain::affidavit_integration::serialize_receipt(&affidavit_receipt)?,
+    )?;
     let affidavit_write =
         write_or_dump_on_full(&affidavit_path, &affidavit_json, "affidavit receipt")?;
 

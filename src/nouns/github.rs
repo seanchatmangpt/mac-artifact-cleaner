@@ -261,13 +261,8 @@ pub fn execute_delete_plan_helper(
         let proceed = if yes {
             true
         } else {
-            pb.suspend(|| {
-                dialoguer::Confirm::new()
-                    .with_prompt(format!("Do you want to delete {}?", item.path.display()))
-                    .default(false)
-                    .interact()
-                    .unwrap_or(false)
-            })
+            let prompt = format!("Do you want to delete {}?", item.path.display());
+            pb.suspend(|| executor.confirm(&prompt))?
         };
 
         let res = if !proceed {
@@ -530,13 +525,7 @@ pub fn discover_candidates(
     let current_time_iso = chrono::Utc::now().to_rfc3339();
     let mut items = Vec::new();
 
-    let repos = match list_repositories(executor) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("Warning: Failed to list GitHub repositories: {}", e);
-            return Ok(items);
-        }
-    };
+    let repos = list_repositories(executor)?;
 
     for repo in repos {
         let (owner, repo_name) = (&repo.owner.login, &repo.name);

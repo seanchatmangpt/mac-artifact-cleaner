@@ -252,6 +252,15 @@ pub fn handle(
     reclaim: Option<ReclaimConfig>,
     max_iterations: Option<u64>,
 ) -> anyhow::Result<()> {
+    if !threshold_gb.is_finite() || threshold_gb < 0.0 {
+        anyhow::bail!("invalid threshold_gb: {threshold_gb}");
+    }
+    if let Some(ref cfg) = reclaim {
+        if !cfg.margin_gb.is_finite() || cfg.margin_gb < 0.0 {
+            anyhow::bail!("invalid margin_gb: {}", cfg.margin_gb);
+        }
+    }
+
     let mount_path: PathBuf = PathBuf::from(&mount);
 
     if let Some(cfg) = reclaim {
@@ -335,5 +344,8 @@ pub fn handle(
 /// Exposed for tests / callers that already have a `Path`.
 #[allow(dead_code)]
 pub fn check_once(mount: &Path, threshold_gb: f64) -> anyhow::Result<DiskPressureCheck> {
+    if !threshold_gb.is_finite() || threshold_gb < 0.0 {
+        anyhow::bail!("invalid threshold_gb: {threshold_gb}");
+    }
     crate::integration::monitor::check_disk_pressure(mount, threshold_gb)
 }

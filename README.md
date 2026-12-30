@@ -2,7 +2,7 @@
 
 **A plan-bound macOS developer disk auditor and cleanup utility. It observes first, emits reviewable
 OCEL evidence, deletes only from approved plans, and records receipts.** The crate is `osx-clnr`
-at version `26.10.22` (`Cargo.toml` `[package]`), dual-licensed `MIT OR Apache-2.0`, and builds two
+at version `26.12.29` (`Cargo.toml` `[package]`), dual-licensed `MIT OR Apache-2.0`, and builds two
 binaries: `oclnr` (`src/main.rs`) and the stdio JSON-RPC server `oclnr-mcp` (`src/mcp_main.rs`).
 Its one-line operating law (`AGENTS.md`, section 0) is: never increase destructive power without
 simultaneously increasing receipts.
@@ -23,7 +23,7 @@ flag, declared on `Cli` in `src/nouns/mod.rs`, so it goes before the noun.
 
 ## Build and install
 
-Toolchain: Rust `1.83` minimum (`Cargo.toml` `rust-version`), pinned nightly in `rust-toolchain.toml`.
+Toolchain: Rust `1.88` minimum (`Cargo.toml` `rust-version`), pinned nightly in `rust-toolchain.toml`.
 The `Justfile` is canonical; `just --list` shows every recipe.
 
 | Recipe (`Justfile`) | What it runs |
@@ -137,11 +137,13 @@ subprocesses of the running binary, for scheduled or unattended use:
 oclnr autoclean run --yes
 ```
 
-Safety posture (`src/nouns/autoclean.rs`): a hard `--max-reclaim-gb` cap (default 50) refuses, logs
-and does not delete a plan claiming more; any plan containing an Unknown or Irreversible-reversibility
-item is skipped rather than overridden; `--ignore-recent-hours` defaults to 24; it never touches
-Docker/Colima or wholesale `~/Library/Caches`. Every run's plan and receipt files and a one-line
-summary are logged to `~/Library/Logs/oclnr/autoclean.log`.
+Safety posture (`src/nouns/autoclean.rs`): a hard `--max-reclaim-gb` cap (default 50) trims plans
+largest-first to fit the budget (deferring the remainder to the next scheduled run) and refuses
+only if the single largest non-target item alone exceeds the cap; Rust `target` directories sit
+outside that cap and are always admitted. Unknown or Irreversible-reversibility items are deferred
+and left on disk rather than cancelling the run; `--ignore-recent-hours` defaults to 24; it never
+touches Docker/Colima or wholesale `~/Library/Caches`. Every run's plan and receipt files and a
+one-line summary are logged to `~/Library/Logs/oclnr/autoclean.log`.
 
 Unscoped `autoclean run` inherits the recognised temp-root cargo target scan (`--no-tmp-dirs` opts
 out; `--tmp-min-idle-hours` defaults to 4), retains those items under `--builds-only`, and subjects
@@ -239,14 +241,11 @@ The tracked `.gitignore` lists these patterns (for example the blanket `*.jsonoc
 
 ## Repository status
 
-| Item | Value (re-derived from HEAD on 2026-12-08) |
+| Item | Value (updated 2026-12-29) |
 |---|---|
-| As-of commit | `67cdab2` (`git rev-parse HEAD` -> `67cdab2e34296838e34c0c33cdf0322ab6b35561`) |
+| Release | `v26.12.29` (`osx-clnr` `26.12.29`, `cfab-surface` `26.12.29`; MSRV Rust `1.88`) |
 | Branch | `main` (`git branch --show-current`) |
-| Primary language | Rust: 124 `.rs` files, 44025 lines; next is TypeScript, 1340 lines across `.ts`/`.tsx` |
-| Rust line count command | `git ls-files '*.rs' \| xargs wc -l` (HEAD-blob equivalent: `git ls-tree -r --name-only HEAD \| grep '\.rs$' \| xargs -I{} git show HEAD:{} \| wc -l`) |
-| TypeScript line count command | `git ls-files '*.ts' '*.tsx' \| xargs wc -l` |
-| Last commit date | 2026-12-05 (`git log -1 --format=%cI` -> `2026-12-05T22:27:09-08:00`, "chore: preserve in-flight work (sweep 2026-12-05)") |
-| README last changed | 2026-12-05 (`git log -1 --format=%cI -- README.md`) |
+| Primary language | Rust (`src/`, `cfab-surface/`, `tests/`, `examples/`), with Next.js/TypeScript dashboard (`ui/`) |
+| Line count commands | `git ls-files '*.rs' \| xargs wc -l` and `git ls-files '*.ts' '*.tsx' \| xargs wc -l` |
 | Status word | active |
-| Status evidence | The last commit is 3 days before the as-of date, inside the 30-day window; the two commits before it are dated 2026-11-16 and 2026-10-22 (`git log -3 --format='%h %cI'`) |
+| Status evidence | `v26.12.29` release wave dated 2026-12-29 (latest `CHANGELOG.md` section: `## 26.12.29`) |

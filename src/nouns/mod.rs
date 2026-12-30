@@ -39,7 +39,11 @@ use crate::domain::policy::OclnrPolicy;
 pub static POLICY: OnceLock<OclnrPolicy> = OnceLock::new();
 
 #[derive(Parser, Debug)]
-#[command(name = "oclnr", about = "Pentecost: macOS developer disk auditor and cleanup utility")]
+#[command(
+    name = "oclnr",
+    version,
+    about = "Pentecost: macOS developer disk auditor and cleanup utility"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -349,5 +353,24 @@ pub fn handle_cli() -> anyhow::Result<()> {
             }),
             max_iterations,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{error::ErrorKind, Parser};
+
+    use super::Cli;
+
+    #[test]
+    fn cli_displays_package_version_on_version_flag() {
+        let err = Cli::try_parse_from(["oclnr", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayVersion);
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(env!("CARGO_PKG_VERSION")),
+            "expected --version output to contain CARGO_PKG_VERSION ({}), got: {rendered}",
+            env!("CARGO_PKG_VERSION")
+        );
     }
 }
